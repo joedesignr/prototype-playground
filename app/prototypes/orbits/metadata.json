@@ -1,0 +1,9 @@
+{
+  "title": "Orbits",
+  "description": "Bodies circling a center on rings you add and remove, with speed, size, trails and direction on a control panel.",
+  "tags": ["simulation", "example"],
+  "createdAt": "2026-12-06",
+  "updatedAt": "2026-12-06T22:30:00.000Z",
+  "hidden": false,
+  "public": false
+}
