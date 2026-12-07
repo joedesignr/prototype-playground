@@ -1,5 +1,5 @@
+import { getFood } from "./catalog";
 import { MICRO_TARGETS } from "./data";
-import { FOOD_BY_ID } from "./foods";
 import { NUTRIENT_KEYS, type Food, type LogEntry, type Nutrients, type Targets } from "./types";
 
 export function zero(): Nutrients {
@@ -24,7 +24,7 @@ export function sumItems(items: { food: Food; grams: number }[]): Nutrients {
 
 export function sumLog(entries: LogEntry[]): Nutrients {
   return entries.reduce((acc, e) => {
-    const food = FOOD_BY_ID.get(e.foodId);
+    const food = getFood(e.foodId);
     return food ? add(acc, foodNutrients(food, e.grams)) : acc;
   }, zero());
 }
@@ -70,15 +70,22 @@ export function sanitizeLog(stored: unknown): LogEntry[] | undefined {
       typeof e.at === "string" &&
       typeof e.grams === "number" &&
       e.grams > 0 &&
-      FOOD_BY_ID.has(e.foodId),
+      getFood(e.foodId) !== undefined,
   );
 }
 
 export function formatPortion(food: Food, grams: number): string {
+  const roundedGrams = Math.round(grams / 5) * 5;
   const servings = grams / food.serving;
   const rounded = Math.round(servings * 4) / 4;
+  // Units like "3 oz" or "½ cup" already include a quantity.
+  if (/^[\d½¼]/.test(food.unit)) {
+    if (Math.abs(rounded - 1) < 0.01) return `${roundedGrams} g · ${food.unit}`;
+    const times = rounded === 0 ? "a little" : `${fraction(rounded)} ×`;
+    return `${roundedGrams} g · ${times} ${food.unit}`;
+  }
   const label = rounded === 0 ? "a little" : `${fraction(rounded)} ${food.unit}`;
-  return `${Math.round(grams / 5) * 5} g · ${label}`;
+  return `${roundedGrams} g · ${label}`;
 }
 
 function fraction(n: number): string {

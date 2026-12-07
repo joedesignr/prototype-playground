@@ -74,6 +74,9 @@ export function MealPlanner() {
           <h2 className="font-medium">Eaten today</h2>
           <FoodLog entries={entries} onRemove={(id) => setLog((c) => c.filter((e) => e.id !== id))} />
         </section>
+        <p className="text-xs text-muted-foreground">
+          Nutrients: USDA FoodData Central, Foundation Foods (October 2026) and SR Legacy.
+        </p>
       </div>
     </ControlsLayout>
   );
