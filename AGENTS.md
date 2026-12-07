@@ -46,6 +46,7 @@ Cursor cloud agents use `.cursor/environment.json`: its `install` runs `npm ci` 
 |---|---|---|
 | `SITE_PASSWORD` | Yes, in production and preview | Password for the site gate. Never hardcode it, never commit it, never print it. |
 | `NEXT_PUBLIC_SITE_URL` | No | Absolute origin for Open Graph URLs. On Vercel, `VERCEL_PROJECT_PRODUCTION_URL` is used automatically. |
+| `ANTHROPIC_API_KEY` | No | Anthropic key for AI-backed prototypes (meal-planner kitchen-photo scan). Server-side only. |
 
 Local development needs no env vars. Copy `.env.example` to `.env.local` only if you want to test the gate with `npm run build && npm start`.
 

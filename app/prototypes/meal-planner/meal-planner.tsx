@@ -9,9 +9,10 @@ import { FoodLog } from "./food-log";
 import { MealInput } from "./meal-input";
 import { MicronutrientList } from "./micronutrient-list";
 import { add, buildTargets, dayFraction, localDateKey, sanitizeLog, sumLog, zero } from "./nutrition";
+import { addScan, availableToday, sanitizePantry, toggleHave } from "./pantry";
 import { planDay, suggestSupplements } from "./planner";
 import { Suggestions } from "./suggestions";
-import type { Diet, LogEntry, ParsedItem } from "./types";
+import type { Diet, LogEntry, Pantry, ParsedItem } from "./types";
 
 function useNow(): Date | null {
   const [now, setNow] = useState<Date | null>(null);
@@ -28,6 +29,7 @@ export function MealPlanner() {
   const controls = useControls(SLUG, CONTROLS);
   const v = controls.values;
   const [log, setLog] = usePersistentState<LogEntry[]>(SLUG, "log", [], sanitizeLog);
+  const [storedPantry, setPantry] = usePersistentState<Pantry | null>(SLUG, "pantry", null, sanitizePantry);
   const [pins, setPins] = useState<Record<string, string>>({});
   const now = useNow();
 
@@ -37,9 +39,11 @@ export function MealPlanner() {
 
   const targets = useMemo(() => buildTargets(v.calories, v.protein, v.carbs), [v.calories, v.protein, v.carbs]);
   const consumed = useMemo(() => sumLog(entries), [entries]);
+  const available = useMemo(() => availableToday(storedPantry, today), [storedPantry, today]);
+  const pantry = available ? storedPantry : null;
   const plan = useMemo(
-    () => planDay(targets, consumed, hour, v.sleep, v.diet as Diet, pins),
-    [targets, consumed, hour, v.sleep, v.diet, pins],
+    () => planDay(targets, consumed, hour, v.sleep, v.diet as Diet, pins, available),
+    [targets, consumed, hour, v.sleep, v.diet, pins, available],
   );
   const projected = useMemo(() => plan.reduce((acc, m) => add(acc, m.nutrients), add(zero(), consumed)), [plan, consumed]);
   const supplements = v.supplements ? suggestSupplements(projected) : [];
@@ -65,6 +69,20 @@ export function MealPlanner() {
           targets={targets}
           onLog={(meal) => logItems(meal.ingredients)}
           onSwap={(slot, id) => setPins((p) => ({ ...p, [slot]: id }))}
+          pantry={pantry}
+          onScanned={(photos, foodIds) => {
+            setPins({});
+            setPantry((current) => addScan(current, today, photos, foodIds));
+          }}
+          onClearPantry={() => {
+            setPins({});
+            setPantry(null);
+          }}
+          onToggleHave={(slot, mealId, foodId) => {
+            // Keep this meal in its slot so marking an ingredient doesn't swap the card out from under the tap.
+            setPins((p) => ({ ...p, [slot]: mealId }));
+            setPantry((current) => (current ? toggleHave(current, foodId) : current));
+          }}
         />
         <section className="flex flex-col gap-3">
           <h2 className="font-medium">Vitamins & minerals</h2>

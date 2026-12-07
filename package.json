@@ -16,6 +16,7 @@
     "og": "tsx scripts/og.ts"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.17.0",
     "@base-ui/react": "^1.9.0",
     "@shadcn/react": "^0.3.1",
     "class-variance-authority": "^0.7.1",

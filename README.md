@@ -20,6 +20,7 @@ Cursor cloud agents run the same setup from [`.cursor/environment.json`](./.curs
 |---|---|---|
 | `SITE_PASSWORD` | **Yes** in production and preview deployments | Password for the site-wide gate. Without it, nobody can sign in. |
 | `NEXT_PUBLIC_SITE_URL` | No | Absolute origin used in Open Graph tags. Defaults to Vercel's `VERCEL_PROJECT_PRODUCTION_URL`, then `http://localhost:3000`. |
+| `ANTHROPIC_API_KEY` | No | Server-side key for the Meal Planner's kitchen-photo scan. Without it, scanning returns a friendly error and everything else works. |
 
 See `.env.example`. Local development needs none of them.
 
