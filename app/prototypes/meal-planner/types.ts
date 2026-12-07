@@ -79,3 +79,4 @@ export type Pantry = {
 export type ScanResult = { foodIds: string[]; seen: string[] };
 
 export type Targets = Nutrients;
+export type AiProvider = "openrouter" | "anthropic";

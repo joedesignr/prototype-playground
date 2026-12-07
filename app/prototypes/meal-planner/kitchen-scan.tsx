@@ -6,9 +6,11 @@ import { AnimatePresence, motion } from "motion/react";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { collapse } from "@/lib/motion";
+import { AiConnect } from "./ai-connect";
 import { MAX_PHOTOS } from "./pantry";
 import { encodePhoto } from "./photo-encode";
-import type { Pantry, ScanResult } from "./types";
+import type { AiProvider, Pantry, ScanResult } from "./types";
+import { useAiAccount } from "./use-ai-account";
 
 type KitchenScanProps = {
   /** Today's pantry, or null when there are no photos from today. */
@@ -17,6 +19,17 @@ type KitchenScanProps = {
   onClear: () => void;
 };
 
+const PROVIDER_NAME: Record<AiProvider, string> = { openrouter: "OpenRouter", anthropic: "Anthropic" };
+
+class ScanError extends Error {
+  constructor(
+    message: string,
+    readonly reconnect: boolean,
+  ) {
+    super(message);
+  }
+}
+
 async function scan(files: File[]): Promise<ScanResult> {
   const photos = await Promise.all(files.map(encodePhoto));
   const response = await fetch("/api/meal-planner/pantry", {
@@ -24,33 +37,46 @@ async function scan(files: File[]): Promise<ScanResult> {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ photos }),
   });
-  const body = (await response.json().catch(() => ({}))) as Partial<ScanResult> & { error?: string };
-  if (!response.ok || !Array.isArray(body.foodIds)) throw new Error(body.error ?? "Couldn't read the photos. Try again.");
+  const body = (await response.json().catch(() => ({}))) as Partial<ScanResult> & { error?: string; reconnect?: boolean };
+  if (!response.ok || !Array.isArray(body.foodIds)) {
+    throw new ScanError(body.error ?? "Couldn't read the photos. Try again.", body.reconnect === true);
+  }
   return { foodIds: body.foodIds, seen: body.seen ?? [] };
 }
 
 export function KitchenScan({ pantry, onScanned, onClear }: KitchenScanProps) {
   const input = useRef<HTMLInputElement>(null);
+  const account = useAiAccount();
   const [busy, setBusy] = useState(0);
-  const [error, setError] = useState<string | null>(null);
+  const [scanError, setScanError] = useState<string | null>(null);
+  const [connecting, setConnecting] = useState(false);
+  const error = scanError ?? account.error;
+  const showConnect = account.provider === null && (connecting || account.error !== null);
 
   async function handleFiles(list: FileList | null) {
     const files = Array.from(list ?? []).slice(0, MAX_PHOTOS);
     if (input.current) input.current.value = "";
     if (files.length === 0) return;
-    setError(null);
+    setScanError(null);
     setBusy(files.length);
     try {
       const result = await scan(files);
       onScanned(files.length, result.foodIds);
     } catch (e) {
-      setError(e instanceof Error && e.message ? e.message : "Couldn't read the photos. Try again.");
+      const message = e instanceof Error && e.message ? e.message : "Couldn't read the photos. Try again.";
+      if (e instanceof ScanError && e.reconnect) account.lost(message);
+      else setScanError(message);
     } finally {
       setBusy(0);
     }
   }
 
-  const pick = () => input.current?.click();
+  function start() {
+    setScanError(null);
+    if (account.provider) input.current?.click();
+    else setConnecting((c) => !c);
+  }
+
   const found = pantry ? pantry.found.length : 0;
 
   return (
@@ -74,10 +100,12 @@ export function KitchenScan({ pantry, onScanned, onClear }: KitchenScanProps) {
             {found} ingredient{found === 1 ? "" : "s"} from {pantry.photos} photo{pantry.photos === 1 ? "" : "s"}
           </p>
           <div className="flex shrink-0 gap-1">
-            <Button variant="outline" className="h-11 sm:h-8" onClick={pick} aria-label="Add kitchen photos">
-              <Camera />
-              <span className="hidden sm:inline">Add photo</span>
-            </Button>
+            {account.provider && (
+              <Button variant="outline" className="h-11 sm:h-8" onClick={start} aria-label="Add kitchen photos">
+                <Camera />
+                <span className="hidden sm:inline">Add photo</span>
+              </Button>
+            )}
             <Button
               variant="ghost"
               size="icon"
@@ -90,12 +118,51 @@ export function KitchenScan({ pantry, onScanned, onClear }: KitchenScanProps) {
           </div>
         </div>
       ) : (
-        <Button variant="outline" className="h-11 w-full justify-start sm:h-8 sm:w-fit" onClick={pick}>
+        <Button
+          variant="outline"
+          className="h-11 w-full justify-start sm:h-8 sm:w-fit"
+          onClick={start}
+          disabled={account.provider === undefined || account.busy}
+          aria-expanded={account.provider === null ? showConnect : undefined}
+        >
           <Camera />
           Plan from photos of your fridge or pantry
         </Button>
       )}
       <AnimatePresence initial={false}>
+        {showConnect && (
+          <motion.div key="connect" {...collapse}>
+            <div className="pt-1">
+              <AiConnect
+                busy={account.busy}
+                onOpenRouter={account.signInWithOpenRouter}
+                onAnthropicKey={account.connectAnthropic}
+                onClose={() => {
+                  setConnecting(false);
+                  account.clearError();
+                }}
+              />
+            </div>
+          </motion.div>
+        )}
+        {account.provider && busy === 0 && (
+          <motion.div key="billing" {...collapse}>
+            <p className="flex items-center gap-1 text-xs text-muted-foreground">
+              Scans bill your {PROVIDER_NAME[account.provider]} account.
+              <Button
+                variant="link"
+                className="h-11 px-1 text-xs text-muted-foreground sm:h-6"
+                onClick={() => {
+                  setConnecting(false);
+                  account.disconnect();
+                }}
+                disabled={account.busy}
+              >
+                Disconnect
+              </Button>
+            </p>
+          </motion.div>
+        )}
         {error && (
           <motion.div key="error" {...collapse}>
             <p className="text-sm text-destructive" role="alert">
