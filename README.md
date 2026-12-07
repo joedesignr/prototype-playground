@@ -12,6 +12,8 @@ npx playwright install chromium   # only needed for thumbnails / OG capture
 npm run dev                        # http://localhost:3000, no password in dev
 ```
 
+Cursor cloud agents run the same setup from [`.cursor/environment.json`](./.cursor/environment.json). In the Cloud Agents "Set up Environment" dialog, point the environment at that file.
+
 ## Environment variables
 
 | Name | Required | Purpose |
