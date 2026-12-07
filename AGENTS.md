@@ -46,7 +46,7 @@ Cursor cloud agents use `.cursor/environment.json`: its `install` runs `npm ci` 
 |---|---|---|
 | `SITE_PASSWORD` | Yes, in production and preview | Password for the site gate. Never hardcode it, never commit it, never print it. |
 | `NEXT_PUBLIC_SITE_URL` | No | Absolute origin for Open Graph URLs. On Vercel, `VERCEL_PROJECT_PRODUCTION_URL` is used automatically. |
-| `ANTHROPIC_API_KEY` | No | Anthropic key for AI-backed prototypes (meal-planner kitchen-photo scan). Server-side only. |
+| `ANTHROPIC_BASE_URL`, `OPENROUTER_BASE_URL`, `GEMINI_BASE_URL`, `OPENAI_BASE_URL`, `XAI_BASE_URL` | No | Local testing only: send meal-planner AI calls to a mock. Its visitors pay with their own AI accounts, so there is no site-wide key. |
 
 Local development needs no env vars. Copy `.env.example` to `.env.local` only if you want to test the gate with `npm run build && npm start`.
 
@@ -261,3 +261,5 @@ Add an entry whenever a mistake gets fixed: what happened, and the rule that pre
 - **Prototype metadata, thumbnails and share assets are read at build time.** After capturing OG assets or thumbnails, rebuild before checking the rendered HTML.
 - **Don't use `next/image` optimization for thumbnails.** `/_next/image` is outside the password gate; the gallery uses `unoptimized` so thumbnails stay private.
 - **shadcn's `Button` defaults are 32px tall**, below the 44px tap target. Size touch targets explicitly.
+- **Visitors can't pay with an AI subscription on a hosted site.** Anthropic and Google forbid third-party use of Claude.ai / Gemini consumer logins, xAI's SuperGrok sign-in is limited to named partner apps, OpenAI's "Sign in with ChatGPT" plan usage covers open-source and locally run apps (hosted apps need OpenAI's approval and a `127.0.0.1` redirect), and Cursor has no billing hand-off. When the owner shouldn't pay for visitors' AI usage, use OpenRouter OAuth PKCE or pasted provider API keys, and spend free allowances first (Gemini free tier, OpenRouter `:free` models; OpenRouter's `GET /api/v1/key` reports free requests left). Keep visitors' keys server-side in an encrypted httpOnly cookie, never in `localStorage` (see `app/api/meal-planner/ai-account.ts`).
+- **The Anthropic SDK sends the key as `Authorization: Bearer`**, not `x-api-key`. A mock server for local tests must accept both.

@@ -1,12 +1,13 @@
-import Anthropic from "@anthropic-ai/sdk";
+import { NextResponse } from "next/server";
 import { MAX_PHOTOS } from "@/app/prototypes/meal-planner/pantry";
 import { ingredientList, parseScanOutput } from "@/app/prototypes/meal-planner/scan-output";
+import { readAccounts, writeAccounts } from "../ai-account";
+import { scanFreeFirst, type Photo } from "../providers";
 
 export const maxDuration = 60;
 
-const MODEL = "claude-sonnet-5-5";
-const MEDIA_TYPES = ["image/jpeg", "image/png", "image/webp"] as const;
-type MediaType = (typeof MEDIA_TYPES)[number];
+const MEDIA_TYPES: Photo["mediaType"][] = ["image/jpeg", "image/png", "image/webp"];
+type MediaType = Photo["mediaType"];
 /** Base64 length cap per photo (~3 MB decoded); the client sends ~1280px JPEGs well under this. */
 const MAX_PHOTO_CHARS = 4_000_000;
 
@@ -18,13 +19,11 @@ Rules:
 - One entry per distinct ingredient. Keep names short and plain, like "eggs" or "red bell peppers".
 - Respond with JSON only, no prose: {"items":[{"name":"eggs","foodId":"egg"}]}. Use {"items":[]} if the photos show no food.`;
 
-type PhotoInput = { mediaType: MediaType; data: string };
-
-function readPhotos(body: unknown): PhotoInput[] | string {
+function readPhotos(body: unknown): Photo[] | string {
   const photos = (body as { photos?: unknown } | null)?.photos;
   if (!Array.isArray(photos) || photos.length === 0) return "Add at least one photo.";
   if (photos.length > MAX_PHOTOS) return `Send at most ${MAX_PHOTOS} photos at a time.`;
-  const out: PhotoInput[] = [];
+  const out: Photo[] = [];
   for (const photo of photos) {
     const { mediaType, data } = (photo ?? {}) as { mediaType?: unknown; data?: unknown };
     if (typeof mediaType !== "string" || !MEDIA_TYPES.includes(mediaType as MediaType)) {
@@ -40,9 +39,9 @@ function readPhotos(body: unknown): PhotoInput[] | string {
 
 export async function POST(request: Request) {
   try {
-    const apiKey = process.env.ANTHROPIC_API_KEY;
-    if (!apiKey) {
-      return Response.json({ error: "Photo scanning isn't set up yet (ANTHROPIC_API_KEY is missing)." }, { status: 503 });
+    const accounts = await readAccounts(request);
+    if (accounts.length === 0) {
+      return Response.json({ error: "Connect an AI account to scan photos.", reconnect: true }, { status: 401 });
     }
 
     let body: unknown;
@@ -54,36 +53,18 @@ export async function POST(request: Request) {
     const photos = readPhotos(body);
     if (typeof photos === "string") return Response.json({ error: photos }, { status: 400 });
 
-    const client = new Anthropic({ apiKey });
-    let text: string;
-    try {
-      const message = await client.messages.create({
-        model: MODEL,
-        max_tokens: 2000,
-        system: SYSTEM,
-        messages: [
-          {
-            role: "user",
-            content: [
-              ...photos.map((photo) => ({
-                type: "image" as const,
-                source: { type: "base64" as const, media_type: photo.mediaType, data: photo.data },
-              })),
-              { type: "text" as const, text: `Ingredient list (id: name):\n${ingredientList()}` },
-            ],
-          },
-        ],
-      });
-      text = message.content.map((block) => (block.type === "text" ? block.text : "")).join("");
-    } catch (error) {
-      const status = error instanceof Anthropic.APIError ? error.status : undefined;
-      console.error("meal-planner pantry scan failed", status, error instanceof Error ? error.message : error);
-      return Response.json({ error: "Couldn't read the photos. Try again." }, { status: 502 });
-    }
-
-    const result = parseScanOutput(text);
-    if (!result) return Response.json({ error: "Couldn't read the photos. Try again." }, { status: 502 });
-    return Response.json(result);
+    const prompt = `Ingredient list (id: name):\n${ingredientList()}`;
+    const run = await scanFreeFirst(accounts, SYSTEM, photos, prompt, parseScanOutput);
+    const remaining = accounts.filter((a) => !run.rejected.includes(a.provider));
+    const providers = remaining.map((a) => a.provider);
+    const response = run.ok
+      ? NextResponse.json({ ...run.value, billing: run.billing, providers })
+      : NextResponse.json(
+          { error: run.error, providers, ...(remaining.length === 0 ? { reconnect: true } : {}) },
+          { status: run.status },
+        );
+    if (run.rejected.length > 0) await writeAccounts(response, remaining);
+    return response;
   } catch (error) {
     console.error("meal-planner pantry route error", error);
     return Response.json({ error: "Something went wrong." }, { status: 500 });
