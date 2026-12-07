@@ -76,7 +76,8 @@ export type Pantry = {
   have: string[];
 };
 
-export type ScanResult = { foodIds: string[]; seen: string[] };
+export type ScanResult = { foodIds: string[]; seen: string[]; billing?: Billing };
 
 export type Targets = Nutrients;
-export type AiProvider = "openrouter" | "anthropic";
+export type AiProvider = "gemini" | "openrouter" | "anthropic" | "openai" | "xai";
+export type Billing = { provider: AiProvider; free: boolean; fellBack: boolean };

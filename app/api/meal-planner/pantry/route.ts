@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
 import { MAX_PHOTOS } from "@/app/prototypes/meal-planner/pantry";
 import { ingredientList, parseScanOutput } from "@/app/prototypes/meal-planner/scan-output";
-import { clearAccountCookie, readAccount } from "../ai-account";
-import { readPhotosWithAccount, type Photo } from "../vision";
+import { readAccounts, writeAccounts } from "../ai-account";
+import { scanFreeFirst, type Photo } from "../providers";
 
 export const maxDuration = 60;
 
@@ -39,9 +39,9 @@ function readPhotos(body: unknown): Photo[] | string {
 
 export async function POST(request: Request) {
   try {
-    const account = await readAccount(request);
-    if (!account) {
-      return Response.json({ error: "Connect your AI account to scan photos.", reconnect: true }, { status: 401 });
+    const accounts = await readAccounts(request);
+    if (accounts.length === 0) {
+      return Response.json({ error: "Connect an AI account to scan photos.", reconnect: true }, { status: 401 });
     }
 
     let body: unknown;
@@ -54,22 +54,17 @@ export async function POST(request: Request) {
     if (typeof photos === "string") return Response.json({ error: photos }, { status: 400 });
 
     const prompt = `Ingredient list (id: name):\n${ingredientList()}`;
-    const reply = await readPhotosWithAccount(account, SYSTEM, photos, prompt).catch((error: unknown) => {
-      console.error("meal-planner pantry scan failed", error instanceof Error ? error.message : error);
-      return { ok: false as const, status: 502, error: "Couldn't reach your AI provider. Try again." };
-    });
-    if (!reply.ok) {
-      const response = NextResponse.json(
-        { error: reply.error, ...("reconnect" in reply && reply.reconnect ? { reconnect: true } : {}) },
-        { status: reply.status },
-      );
-      if ("reconnect" in reply && reply.reconnect) clearAccountCookie(response);
-      return response;
-    }
-
-    const result = parseScanOutput(reply.text);
-    if (!result) return Response.json({ error: "Couldn't read the photos. Try again." }, { status: 502 });
-    return Response.json(result);
+    const run = await scanFreeFirst(accounts, SYSTEM, photos, prompt, parseScanOutput);
+    const remaining = accounts.filter((a) => !run.rejected.includes(a.provider));
+    const providers = remaining.map((a) => a.provider);
+    const response = run.ok
+      ? NextResponse.json({ ...run.value, billing: run.billing, providers })
+      : NextResponse.json(
+          { error: run.error, providers, ...(remaining.length === 0 ? { reconnect: true } : {}) },
+          { status: run.status },
+        );
+    if (run.rejected.length > 0) await writeAccounts(response, remaining);
+    return response;
   } catch (error) {
     console.error("meal-planner pantry route error", error);
     return Response.json({ error: "Something went wrong." }, { status: 500 });

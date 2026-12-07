@@ -1,22 +1,23 @@
-import Anthropic from "@anthropic-ai/sdk";
 import { NextResponse } from "next/server";
-import { clearAccountCookie, readAccount, sealAccount, setAccountCookie, type AiAccount } from "../ai-account";
-import { openRouterBase } from "../vision";
+import { isProvider, readAccounts, writeAccounts, type AiAccount, type Provider } from "../ai-account";
+import { checkKey, openRouterBase } from "../providers";
 
 type ConnectBody =
   | { provider: "openrouter"; code: string; codeVerifier: string }
-  | { provider: "anthropic"; key: string };
+  | { provider: Exclude<Provider, "openrouter">; key: string };
 
 function readBody(body: unknown): ConnectBody | undefined {
   const b = (body ?? {}) as Record<string, unknown>;
-  if (b.provider === "openrouter" && typeof b.code === "string" && typeof b.codeVerifier === "string") {
+  if (b.provider === "openrouter") {
+    if (typeof b.code !== "string" || typeof b.codeVerifier !== "string") return undefined;
     if (b.code.length > 0 && b.code.length < 512 && b.codeVerifier.length >= 43 && b.codeVerifier.length <= 128) {
       return { provider: "openrouter", code: b.code, codeVerifier: b.codeVerifier };
     }
+    return undefined;
   }
-  if (b.provider === "anthropic" && typeof b.key === "string") {
+  if (isProvider(b.provider) && b.provider !== "openrouter" && typeof b.key === "string") {
     const key = b.key.trim();
-    if (key.startsWith("sk-ant-") && key.length < 300) return { provider: "anthropic", key };
+    if (key.length >= 10 && key.length < 300 && !/\s/.test(key)) return { provider: b.provider, key };
   }
   return undefined;
 }
@@ -40,23 +41,25 @@ async function exchangeOpenRouterCode(code: string, codeVerifier: string): Promi
   return { provider: "openrouter", key: body.key };
 }
 
-/** A cheap, free call that proves the key works before we keep it. */
-async function checkAnthropicKey(key: string): Promise<AiAccount | Response> {
-  try {
-    await new Anthropic({ apiKey: key }).models.list({ limit: 1 });
-    return { provider: "anthropic", key };
-  } catch (error) {
-    if (error instanceof Anthropic.APIError && (error.status === 401 || error.status === 403)) {
-      return Response.json({ error: "Anthropic didn't accept that key." }, { status: 400 });
-    }
-    console.error("meal-planner anthropic key check failed", error instanceof Anthropic.APIError ? error.status : error);
-    return Response.json({ error: "Couldn't reach Anthropic to check the key. Try again." }, { status: 502 });
+const NAME: Record<Provider, string> = {
+  gemini: "Google",
+  openrouter: "OpenRouter",
+  anthropic: "Anthropic",
+  openai: "OpenAI",
+  xai: "xAI",
+};
+
+async function respond(accounts: AiAccount[]) {
+  const response = NextResponse.json({ providers: accounts.map((a) => a.provider) });
+  if (!(await writeAccounts(response, accounts))) {
+    return Response.json({ error: "SITE_PASSWORD is not set on the server." }, { status: 500 });
   }
+  return response;
 }
 
 export async function GET(request: Request) {
-  const account = await readAccount(request);
-  return Response.json({ provider: account?.provider ?? null });
+  const accounts = await readAccounts(request);
+  return Response.json({ providers: accounts.map((a) => a.provider) });
 }
 
 export async function POST(request: Request) {
@@ -64,25 +67,31 @@ export async function POST(request: Request) {
     const body = readBody(await request.json().catch(() => null));
     if (!body) return Response.json({ error: "That doesn't look like a valid sign-in or API key." }, { status: 400 });
 
-    const result =
-      body.provider === "openrouter"
-        ? await exchangeOpenRouterCode(body.code, body.codeVerifier)
-        : await checkAnthropicKey(body.key);
-    if (result instanceof Response) return result;
+    let account: AiAccount;
+    if (body.provider === "openrouter") {
+      const result = await exchangeOpenRouterCode(body.code, body.codeVerifier);
+      if (result instanceof Response) return result;
+      account = result;
+    } else {
+      const check = await checkKey(body.provider, body.key);
+      if (check === "invalid") return Response.json({ error: `${NAME[body.provider]} didn't accept that key.` }, { status: 400 });
+      if (check === "unreachable") {
+        return Response.json({ error: `Couldn't reach ${NAME[body.provider]} to check the key. Try again.` }, { status: 502 });
+      }
+      account = { provider: body.provider, key: body.key };
+    }
 
-    const sealed = await sealAccount(result);
-    if (!sealed) return Response.json({ error: "SITE_PASSWORD is not set on the server." }, { status: 500 });
-    const response = NextResponse.json({ provider: result.provider });
-    setAccountCookie(response, sealed);
-    return response;
+    const accounts = (await readAccounts(request)).filter((a) => a.provider !== account.provider);
+    return respond([...accounts, account]);
   } catch (error) {
     console.error("meal-planner connect error", error);
     return Response.json({ error: "Something went wrong." }, { status: 500 });
   }
 }
 
-export async function DELETE() {
-  const response = NextResponse.json({ provider: null });
-  clearAccountCookie(response);
-  return response;
+/** `?provider=<id>` forgets one account; no parameter forgets them all. */
+export async function DELETE(request: Request) {
+  const provider = new URL(request.url).searchParams.get("provider");
+  const accounts = isProvider(provider) ? (await readAccounts(request)).filter((a) => a.provider !== provider) : [];
+  return respond(accounts);
 }

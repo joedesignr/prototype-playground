@@ -3,27 +3,37 @@
 import { useState } from "react";
 import { X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { collapse } from "@/lib/motion";
+import { KEY_PROVIDERS, PROVIDERS } from "./ai-providers";
+import type { AiProvider } from "./types";
+
+type KeyProvider = Exclude<AiProvider, "openrouter">;
 
 type AiConnectProps = {
+  connected: AiProvider[];
   busy: boolean;
   onOpenRouter: () => void;
-  onAnthropicKey: (key: string) => void;
+  /** Resolves true once the key is saved. */
+  onKey: (provider: KeyProvider, key: string) => Promise<boolean>;
+  onRemove: (provider: AiProvider) => void;
   onClose: () => void;
 };
 
-export function AiConnect({ busy, onOpenRouter, onAnthropicKey, onClose }: AiConnectProps) {
-  const [showKey, setShowKey] = useState(false);
+export function AiConnect({ connected, busy, onOpenRouter, onKey, onRemove, onClose }: AiConnectProps) {
+  const [picked, setPicked] = useState<KeyProvider | null>(null);
   const [key, setKey] = useState("");
+  const addable = KEY_PROVIDERS.filter((p) => !connected.includes(p)) as KeyProvider[];
+  const info = picked ? PROVIDERS[picked].key : undefined;
 
   return (
     <div className="flex flex-col gap-3 rounded-xl border border-border p-4">
       <div className="flex items-start justify-between gap-2">
         <p className="text-sm">
-          Photo scanning runs on your own AI account, so your provider bills you for what you use. This app never
-          charges you.
+          Scans run on your own AI accounts, never this app&apos;s. Free allowances are always used up before anything
+          is billed.
         </p>
         <Button
           variant="ghost"
@@ -35,28 +45,70 @@ export function AiConnect({ busy, onOpenRouter, onAnthropicKey, onClose }: AiCon
           <X />
         </Button>
       </div>
-      <div className="flex flex-col gap-2 sm:flex-row">
-        <Button className="h-11 sm:h-8" onClick={onOpenRouter} disabled={busy}>
+
+      <AnimatePresence initial={false}>
+        {connected.map((p) => (
+          <motion.div key={p} {...collapse}>
+            <div className="flex items-center justify-between gap-2">
+              <span className="flex items-center gap-2 text-sm">
+                {PROVIDERS[p].name}
+                <Badge variant="outline">{PROVIDERS[p].free ? (PROVIDERS[p].paid ? "free, then paid" : "free") : "paid"}</Badge>
+              </span>
+              <Button
+                variant="ghost"
+                className="h-11 text-muted-foreground sm:h-8"
+                onClick={() => onRemove(p)}
+                disabled={busy}
+              >
+                Remove
+              </Button>
+            </div>
+          </motion.div>
+        ))}
+      </AnimatePresence>
+
+      {!connected.includes("openrouter") && (
+        <Button className="h-11 sm:h-8 sm:w-fit" onClick={onOpenRouter} disabled={busy}>
           Sign in with OpenRouter
         </Button>
-        <Button
-          variant="outline"
-          className="h-11 sm:h-8"
-          onClick={() => setShowKey((s) => !s)}
-          aria-expanded={showKey}
-          disabled={busy}
-        >
-          Use an Anthropic API key
-        </Button>
-      </div>
+      )}
+
+      {addable.length > 0 && (
+        <div className="flex flex-col gap-2">
+          <p className="text-xs text-muted-foreground">Or add an API key</p>
+          <div className="flex flex-wrap gap-2">
+            {addable.map((p) => (
+              <Button
+                key={p}
+                variant={picked === p ? "secondary" : "outline"}
+                className="h-11 sm:h-8"
+                aria-pressed={picked === p}
+                onClick={() => {
+                  setPicked((current) => (current === p ? null : p));
+                  setKey("");
+                }}
+                disabled={busy}
+              >
+                {PROVIDERS[p].name}
+                {PROVIDERS[p].free && <span className="text-muted-foreground">free</span>}
+              </Button>
+            ))}
+          </div>
+        </div>
+      )}
+
       <AnimatePresence initial={false}>
-        {showKey && (
-          <motion.div key="key" {...collapse}>
+        {picked && info && (
+          <motion.div key={picked} {...collapse}>
             <form
               className="flex flex-col gap-2 pt-1"
-              onSubmit={(e) => {
+              onSubmit={async (e) => {
                 e.preventDefault();
-                if (key.trim()) onAnthropicKey(key.trim());
+                if (!key.trim()) return;
+                if (await onKey(picked, key.trim())) {
+                  setPicked(null);
+                  setKey("");
+                }
               }}
             >
               <div className="flex gap-2">
@@ -64,8 +116,8 @@ export function AiConnect({ busy, onOpenRouter, onAnthropicKey, onClose }: AiCon
                   type="password"
                   autoComplete="off"
                   spellCheck={false}
-                  placeholder="sk-ant-…"
-                  aria-label="Anthropic API key"
+                  placeholder={info.placeholder}
+                  aria-label={`${PROVIDERS[picked].name} API key`}
                   className="h-11 sm:h-8"
                   value={key}
                   onChange={(e) => setKey(e.target.value)}
@@ -75,22 +127,18 @@ export function AiConnect({ busy, onOpenRouter, onAnthropicKey, onClose }: AiCon
                 </Button>
               </div>
               <p className="text-xs text-muted-foreground">
-                Billed to your Anthropic Console account.{" "}
-                <a
-                  className="underline underline-offset-2"
-                  href="https://console.anthropic.com/settings/keys"
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  Create a key
+                {info.note}{" "}
+                <a className="underline underline-offset-2" href={info.url} target="_blank" rel="noreferrer">
+                  Get a key
                 </a>
               </p>
             </form>
           </motion.div>
         )}
       </AnimatePresence>
+
       <p className="text-xs text-muted-foreground">
-        Claude and Cursor subscriptions can&apos;t be used by other apps.
+        ChatGPT, Claude, Gemini, Grok and Cursor subscriptions can&apos;t be used by websites like this one.
       </p>
     </div>
   );
