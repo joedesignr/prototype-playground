@@ -1,3 +1,4 @@
+import { phraseCovered, searchCatalog } from "./catalog";
 import { FOODS } from "./foods";
 import type { Food, ParseResult } from "./types";
 
@@ -7,8 +8,20 @@ const ALIASES = FOODS.flatMap((food) => food.aliases.map((alias) => ({ alias, fo
   (a, b) => b.alias.length - a.alias.length,
 );
 
+function curatedMatch(text: string): { food: Food; alias: string } | undefined {
+  return ALIASES.find(({ alias }) => new RegExp(`\\b${alias}\\b`).test(text));
+}
+
+/**
+ * Curated foods win when their alias covers every word ("chicken breast").
+ * A longer phrase ("almond milk") falls through to the USDA catalog.
+ */
 function matchFood(text: string): Food | undefined {
-  return ALIASES.find(({ alias }) => new RegExp(`\\b${alias}\\b`).test(text))?.food;
+  const curated = curatedMatch(text);
+  const catalog = searchCatalog(text);
+  if (!curated) return catalog;
+  if (!catalog) return curated.food;
+  return phraseCovered(curated.alias, text) ? curated.food : catalog;
 }
 
 const ITEM = /^(\d+(?:\.\d+)?|\d+\/\d+|a|an|one|two|three|four|half)?\s*(g|grams?|oz|ounces?|cups?|tbsp|tablespoons?|tsp|slices?|servings?|pieces?|handfuls?|bowls?|glass(?:es)?)?\b\s*(?:of\s+)?(.*)$/;
