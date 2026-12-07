@@ -32,7 +32,7 @@ type Outcome =
   | { kind: "rejected"; message: string }
   | { kind: "credits"; message: string }
   | { kind: "rate"; message: string }
-  | { kind: "failed" };
+  | { kind: "failed"; message: string };
 
 type Call = { key: string; system: string; photos: Photo[]; prompt: string };
 
@@ -51,14 +51,39 @@ async function readError(response: Response): Promise<string> {
   return response.text().catch(() => "");
 }
 
+/** A short reason safe to show. Provider bodies can be huge and must never include the key. */
+function failureMessage(provider: Provider, status: number, body: string): string {
+  let detail = "";
+  try {
+    const parsed = JSON.parse(body) as { error?: { message?: unknown; status?: unknown } };
+    if (typeof parsed.error?.message === "string") detail = parsed.error.message;
+    else if (typeof parsed.error?.status === "string") detail = parsed.error.status;
+  } catch {
+    detail = "";
+  }
+  detail = detail
+    .replace(/AIza[\w-]{10,}/g, "")
+    .replace(/sk-[A-Za-z0-9_-]{10,}/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 180);
+  console.error(`meal-planner ${provider} call failed`, status, detail);
+  if (/image|mime|decode|inline data/i.test(detail)) return "That photo couldn't be read. Try another one.";
+  if (status === 404 || /not found|is not found|not supported/i.test(detail)) {
+    return `${NAME[provider]} couldn't scan that photo. Try again.`;
+  }
+  if (status === 400) return `${NAME[provider]} rejected the scan. Try again.`;
+  return "Couldn't read the photos. Try again.";
+}
+
 function httpOutcome(provider: Provider, status: number, body: string): Outcome {
-  console.error(`meal-planner ${provider} call failed`, status);
+  if (status === 401 || status === 402 || status === 429) console.error(`meal-planner ${provider} call failed`, status);
   if (status === 401) return { kind: "rejected", message: `${NAME[provider]} rejected your API key.` };
   if (status === 402 || /credit|quota|billing|balance/i.test(body)) {
     return { kind: "credits", message: `Your ${NAME[provider]} account is out of credits.` };
   }
   if (status === 429) return { kind: "rate", message: `${NAME[provider]} is rate limiting your key. Try again shortly.` };
-  return { kind: "failed" };
+  return { kind: "failed", message: failureMessage(provider, status, body) };
 }
 
 async function callAnthropic({ key, system, photos, prompt }: Call): Promise<Outcome> {
@@ -111,7 +136,7 @@ async function callOpenRouter(call: Call, model: string, free: boolean): Promise
     if (response.ok) {
       const body = (await response.json().catch(() => null)) as { choices?: { message?: { content?: unknown } }[] } | null;
       const content = body?.choices?.[0]?.message?.content;
-      return typeof content === "string" ? { kind: "ok", text: content } : { kind: "failed" };
+      return typeof content === "string" ? { kind: "ok", text: content } : { kind: "failed", message: "Couldn't read the photos. Try again." };
     }
     if (free && response.status === 429) {
       // The daily cap was checked up front, so this is the 20-per-minute cap; wait once if it's short.
@@ -169,7 +194,64 @@ async function callResponses(provider: "openai" | "xai", { key, system, photos, 
     .flatMap((item) => item.content ?? [])
     .map((part) => (part.type === "output_text" && typeof part.text === "string" ? part.text : ""))
     .join("");
-  return text ? { kind: "ok", text } : { kind: "failed" };
+  return text ? { kind: "ok", text } : { kind: "failed", message: "Couldn't read the photos. Try again." };
+}
+
+const SCAN_SCHEMA = {
+  type: "object",
+  properties: {
+    items: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          name: { type: "string" },
+          foodId: { type: ["string", "null"] },
+        },
+        required: ["name", "foodId"],
+      },
+    },
+  },
+  required: ["items"],
+};
+
+type GeminiPart = { text?: unknown; thought?: unknown };
+type GeminiBody = {
+  candidates?: { content?: { parts?: GeminiPart[] }; finishReason?: string }[];
+  promptFeedback?: { blockReason?: string };
+};
+
+function geminiRequest(system: string, photos: Photo[], prompt: string, mode: "full" | "schema" | "plain") {
+  return {
+    systemInstruction: { parts: [{ text: system }] },
+    contents: [
+      {
+        role: "user",
+        parts: [...photos.map((p) => ({ inlineData: { mimeType: p.mediaType, data: p.data } })), { text: prompt }],
+      },
+    ],
+    generationConfig: {
+      maxOutputTokens: 8192,
+      ...(mode === "full" ? { thinkingConfig: { thinkingLevel: "LOW", includeThoughts: false } } : {}),
+      responseMimeType: "application/json",
+      ...(mode !== "plain" ? { responseJsonSchema: SCAN_SCHEMA } : {}),
+    },
+  };
+}
+
+function geminiOutcome(body: GeminiBody | null): Outcome {
+  const block = body?.promptFeedback?.blockReason;
+  if (block && block !== "BLOCK_REASON_UNSPECIFIED") {
+    return { kind: "failed", message: "Google blocked that photo. Try another one." };
+  }
+  const candidate = body?.candidates?.[0];
+  const text = (candidate?.content?.parts ?? [])
+    .filter((part) => part.thought !== true && typeof part.text === "string")
+    .map((part) => part.text as string)
+    .join("");
+  if (text) return { kind: "ok", text };
+  if (candidate?.finishReason === "MAX_TOKENS") return { kind: "failed", message: "The scan was cut off. Try again." };
+  return { kind: "failed", message: "Couldn't read the photos. Try again." };
 }
 
 type GoogleError = {
@@ -177,30 +259,20 @@ type GoogleError = {
 };
 
 async function callGemini({ key, system, photos, prompt }: Call): Promise<Outcome> {
-  for (let attempt = 0; ; attempt++) {
+  let mode: "full" | "schema" | "plain" = "full";
+  let rateRetried = false;
+  for (;;) {
     const response = await fetch(`${base.gemini()}/models/${MODELS.gemini}:generateContent`, {
       method: "POST",
       headers: { "x-goog-api-key": key, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: system }] },
-        contents: [
-          {
-            role: "user",
-            parts: [
-              ...photos.map((p) => ({ inlineData: { mimeType: p.mediaType, data: p.data } })),
-              { text: prompt },
-            ],
-          },
-        ],
-        generationConfig: { responseMimeType: "application/json" },
-      }),
+      body: JSON.stringify(geminiRequest(system, photos, prompt, mode)),
     });
     if (response.ok) {
-      const body = (await response.json().catch(() => null)) as {
-        candidates?: { content?: { parts?: { text?: unknown }[] } }[];
-      } | null;
-      const text = (body?.candidates?.[0]?.content?.parts ?? []).map((p) => (typeof p.text === "string" ? p.text : "")).join("");
-      return text ? { kind: "ok", text } : { kind: "failed" };
+      const outcome = geminiOutcome((await response.json().catch(() => null)) as GeminiBody | null);
+      const empty = outcome.kind === "failed" && outcome.message === "Couldn't read the photos. Try again.";
+      if (!empty || mode === "plain") return outcome;
+      mode = mode === "full" ? "schema" : "plain";
+      continue;
     }
     const raw = await readError(response);
     let error: GoogleError["error"];
@@ -209,12 +281,19 @@ async function callGemini({ key, system, photos, prompt }: Call): Promise<Outcom
     } catch {
       error = undefined;
     }
+    // Gemini 3.8 rejects JSON mode without a schema, and rejects thinking levels it doesn't support.
+    // Drop one constraint at a time before treating the request as a failure.
+    if (response.status === 400 && mode !== "plain" && !/API_KEY_INVALID|API key not valid/i.test(raw)) {
+      mode = mode === "full" ? "schema" : "plain";
+      continue;
+    }
     if (response.status === 429) {
       const quotaIds = (error?.details ?? []).flatMap((d) => d.violations ?? []).map((v) => v.quotaId ?? "");
       const delay = (error?.details ?? []).find((d) => d.retryDelay)?.retryDelay;
       const waitMs = delay ? parseFloat(delay) * 1000 : Infinity;
       const perDay = quotaIds.some((id) => /PerDay/i.test(id));
-      if (!perDay && attempt === 0 && waitMs <= MAX_RETRY_WAIT_MS) {
+      if (!perDay && !rateRetried && waitMs <= MAX_RETRY_WAIT_MS) {
+        rateRetried = true;
         await sleep(waitMs);
         continue;
       }
@@ -296,14 +375,14 @@ export async function scanFreeFirst<T>(
     if (rejected.includes(step.provider)) continue;
     const outcome = await step.run().catch((error: unknown): Outcome => {
       console.error(`meal-planner ${step.provider} unreachable`, error instanceof Error ? error.message : error);
-      return { kind: "failed" };
+      return { kind: "failed", message: "Couldn't read the photos. Try again." };
     });
     if (outcome.kind === "ok") {
       const value = parse(outcome.text);
       if (value !== undefined) {
         return { ok: true, value, billing: { provider: step.provider, free: step.free, fellBack: !step.free && freeTried }, rejected };
       }
-      last = { kind: "failed" };
+      last = { kind: "failed", message: "Couldn't read the photos. Try again." };
     } else {
       if (outcome.kind === "rejected") rejected.push(step.provider);
       last = outcome;
@@ -320,5 +399,5 @@ export async function scanFreeFirst<T>(
   if (last?.kind === "rate" || last?.kind === "limit") {
     return { ok: false, status: 429, error: last.kind === "rate" ? last.message : "Free limits are used up. Try again shortly.", rejected };
   }
-  return { ok: false, status: 502, error: "Couldn't read the photos. Try again.", rejected };
+  return { ok: false, status: 502, error: last?.kind === "failed" ? last.message : "Couldn't read the photos. Try again.", rejected };
 }
