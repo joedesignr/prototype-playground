@@ -42,6 +42,16 @@ function ingredientsAt(meal: MealTemplate, scale: number) {
   }));
 }
 
+/**
+ * Score cost per ingredient that isn't on hand. Larger than the typical gap between a good and a
+ * great nutritional fit, so a meal you can cook now beats a slightly better one that needs a store run.
+ */
+const MISSING_PENALTY = 1;
+
+export function missingCount(meal: MealTemplate, available: Set<string>): number {
+  return meal.ingredients.filter((i) => !available.has(i.foodId)).length;
+}
+
 /** Lower is better: miss on the slot's calorie/macro share, minus micronutrient gaps it closes. */
 function score(n: Nutrients, remaining: Nutrients, fraction: number): number {
   let s = 0;
@@ -65,6 +75,7 @@ export function planDay(
   sleep: number,
   diet: Diet,
   pins: Record<string, string> = {},
+  available?: Set<string>,
 ): PlannedMeal[] {
   let remaining = add(targets, consumed, -1);
   const slots = remainingSlots(hour, sleep, remaining.kcal);
@@ -77,11 +88,12 @@ export function planDay(
 
     const ranked = MEALS.filter((m) => m.kind === slot.kind && fitsDiet(m, diet) && !used.has(m.id))
       .map((meal) => {
+        const shopping = available ? missingCount(meal, available) * MISSING_PENALTY : 0;
         let best = { scale: 1, score: Infinity, nutrients: zero(), ingredients: ingredientsAt(meal, 1) };
         for (const scale of SCALES) {
           const ingredients = ingredientsAt(meal, scale);
           const nutrients = sumItems(ingredients);
-          const s = score(nutrients, remaining, fraction);
+          const s = score(nutrients, remaining, fraction) + shopping;
           if (s < best.score) best = { scale, score: s, nutrients, ingredients };
         }
         return { meal, ...best };

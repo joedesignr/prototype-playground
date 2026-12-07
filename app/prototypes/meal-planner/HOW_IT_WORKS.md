@@ -2,7 +2,7 @@
 
 ## What It Does
 
-You type what you ate in plain text ("2 eggs, toast and a latte"). It works out calories, macros and nine vitamins/minerals, shows whether you're ahead of or behind pace for this time of day, and plans portioned real meals, snacks and supplements for the rest of the day that land closest to your targets.
+You type what you ate in plain text ("2 eggs, toast and a latte"). It works out calories, macros and nine vitamins/minerals, shows whether you're ahead of or behind pace for this time of day, and plans portioned real meals, snacks and supplements for the rest of the day that land closest to your targets. Optionally, photos of your fridge, freezer or pantry steer the plan toward what you already have, and anything missing is marked as a shopping trip.
 
 ## Architecture
 
@@ -22,6 +22,14 @@ You type what you ate in plain text ("2 eggs, toast and a latte"). It works out 
                     scored against remaining budget ──► best + 2 alternatives
                                                │
                     projected = consumed + plan ──► suggestSupplements (< 70% DV)
+
+ kitchen photos ──► photo-encode.ts (1280px JPEG) ──► POST /api/meal-planner/pantry
+                                                          │ Claude vision + curated food list
+                                                          ▼
+                   { foodIds } ──► pantry (localStorage pp:meal-planner:pantry, today only)
+                                      │ found ∪ marked "have"
+                                      ▼
+                   planner.ts: +1 score per ingredient not on hand ──► SuggestionCard markers
 ```
 
 ## Frontend
@@ -31,25 +39,38 @@ You type what you ate in plain text ("2 eggs, toast and a latte"). It works out 
 - **Targets**: calories and protein/carb % from the control panel; fat takes the rest (min 10%). Micronutrient targets are FDA Daily Values (`data.ts`).
 - **Pace**: fraction of the waking day elapsed (wake → bedtime) × calorie target is the expected intake now. More than 10% of the target off counts as ahead/behind. A tick on the calorie bar marks that expected point. The clock updates every minute.
 - **Planner** (`planner.ts`): slots still ahead (breakfast before 10:30, lunch before 14:30, afternoon snack before 17:00, dinner before 21:00, evening snack before bedtime), each with a calorie share. Slots are dropped (smallest first) if fewer than 150 kcal each would remain. For each slot in order, every meal template that fits the diet is tried at 0.5–2.5× portion; the score is the squared miss on the slot's share of remaining calories (weighted 3×) and protein/carbs/fat, minus a bonus for closing micronutrient gaps. The best is planned and subtracted from the budget before the next slot. Ingredient grams round to 5 g and show a household measure.
+- **Kitchen photos**: "Plan from photos of your fridge or pantry" opens the camera or photo library (up to 4 photos per scan). Photos are downscaled in the browser and sent to the API, which returns the curated food IDs it saw. Scans from the same day merge; "Add photo" adds more, X stops using them. Photos themselves are never stored.
+- **Shopping markers**: while today's photos exist, the planner adds a score penalty of 1 per ingredient not on hand (as much as missing the slot's calories and every macro by ~40%), so it prefers meals you can make unless a store run fits the targets much better. Higher penalties were tried and mostly traded accuracy for barely fewer shopping items. Every ingredient not found in a photo gets a dashed cart button, and the card header shows "N to buy" or "All on hand". Tapping the cart marks the ingredient as on hand (it wasn't pictured); tapping again undoes it. Marking pins the slot's current meal so the card doesn't swap under your finger, and later slots re-plan.
 - **Alternatives**: tapping one pins it to that slot (session only) and the later slots re-plan around it.
 - **Ate this**: logs the suggestion's exact portions.
 - **Supplements**: after food, any micronutrient projected under 70% of its DV gets a common OTC dose (toggle in controls).
-- **Storage**: log entries `{ id, foodId, grams, at }` in `usePersistentState`, sanitized on load (unknown curated or catalog ids dropped). Catalog ids look like `fdc-172583`. Only today's entries count; entries older than 7 days are pruned on the next log.
+- **Storage**: log entries `{ id, foodId, grams, at }` in `usePersistentState`, sanitized on load (unknown curated or catalog ids dropped). Catalog ids look like `fdc-172583`. Only today's entries count; entries older than 7 days are pruned on the next log. The pantry is `{ date, photos, found, have }` (food IDs), sanitized on load and ignored once the date isn't today.
 - **Responsive**: single column; panel beside it on `lg:`, bottom sheet below. Icon-only buttons with 44px targets on mobile.
 - **Motion**: preview, log rows, suggestion cards and supplements open/close with `collapse`.
 
 ## API
 
-None. Runs fully client-side.
+`POST /api/meal-planner/pantry` (behind the site password)
+
+- Request: `{ photos: [{ mediaType: "image/jpeg" | "image/png" | "image/webp", data: "<base64>" }] }`, 1–4 photos, each under ~3 MB.
+- Response 200: `{ foodIds: string[], seen: string[] }`. `foodIds` are curated IDs from `foods.ts`; `seen` is every item the model named, mapped or not.
+- Errors (`{ error }`): 400 bad body or photos, 503 `ANTHROPIC_API_KEY` not set, 502 model call failed or returned unusable output, 500 otherwise.
 
 ## AI Usage
 
-None. Parsing and planning are deterministic.
+Parsing and planning are deterministic. Only the kitchen-photo scan calls a model.
+
+- **Model**: `claude-sonnet-5-5`. It has strong vision for reading labels and identifying produce, and it's faster and cheaper than Opus for a list-the-items task.
+- **Call**: `@anthropic-ai/sdk` `messages.create` from `app/api/meal-planner/pantry/route.ts`, `max_tokens: 2000`, default temperature. The key comes from `ANTHROPIC_API_KEY` and never reaches the client.
+- **System prompt**: list only food that's visible or clearly labeled, never guess what's hidden; map each item to the closest ID on the given list or an obvious substitute (chicken thighs → chicken, sourdough → toast), else `null`; one entry per ingredient; reply with JSON only: `{"items":[{"name","foodId"}]}`.
+- **User prompt**: the photos as base64 image blocks, then `Ingredient list (id: name):` with one line per curated food.
+- **Parsing** (`scan-output.ts`): takes the first `{` to the last `}`, `try`/`catch` parse, checks the `items` shape, keeps only known IDs.
 
 ## Key Dependencies
 
 - `components/control-panel`: goals and schedule, Reset, Randomize
-- shadcn/ui: `Input`, `Button`, `Badge`, `Progress`
+- shadcn/ui: `Input`, `Button`, `Badge`, `Progress`, `Spinner`
+- `@anthropic-ai/sdk` (server only): kitchen-photo scan
 - `motion`, `lucide-react`
 
 ## Component Tree
@@ -61,7 +82,8 @@ MealPlannerPage (page.tsx)
     ├── MealInput
     ├── DailySummary
     ├── Suggestions
-    │   └── SuggestionCard ×n
+    │   ├── KitchenScan
+    │   └── SuggestionCard ×n (shopping markers)
     ├── MicronutrientList
     └── FoodLog
 ```
@@ -70,6 +92,8 @@ MealPlannerPage (page.tsx)
 
 - Unrecognized text is shown struck through and never logged; Log is disabled until something matches.
 - Stored log entries with bad shapes or unknown food IDs are dropped on load.
+- Photo scan errors (no key, model failure, bad photos) show the server's message in red under the scan button; the plan keeps working without photos.
+- Model output that isn't valid JSON or names unknown IDs is dropped (502 if nothing usable).
 - Over budget or past bedtime: no meals are planned and a one-line message explains why.
 
 ## File Structure
@@ -83,7 +107,11 @@ meal-planner/
 ├── micronutrient-list.tsx vitamins & minerals
 ├── food-log.tsx           today's entries
 ├── suggestions.tsx        plan + supplements
-├── suggestion-card.tsx    one planned meal
+├── suggestion-card.tsx    one planned meal, shopping markers
+├── kitchen-scan.tsx       photo picker + scan status
+├── photo-encode.ts        downscale photo → base64 JPEG
+├── pantry.ts              today's on-hand ingredients
+├── scan-output.ts         model prompt list + defensive JSON parse
 ├── parse.ts               text → foods/grams
 ├── catalog.ts             USDA search and food lookup
 ├── catalog.json           trimmed Foundation + SR Legacy foods
@@ -97,3 +125,5 @@ meal-planner/
 ├── metadata.json
 └── HOW_IT_WORKS.md
 ```
+
+API route: `app/api/meal-planner/pantry/route.ts`.

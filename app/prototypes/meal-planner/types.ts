@@ -65,4 +65,17 @@ export type PlannedMeal = {
 
 export type Supplement = { name: string; dose: string; covers: MicroKey };
 
+/** What today's kitchen photos showed, plus ingredients the user says they have anyway. */
+export type Pantry = {
+  /** Local date key the photos were taken; other days are ignored. */
+  date: string;
+  photos: number;
+  /** Curated food ids seen in the photos. */
+  found: string[];
+  /** Curated food ids the user marked as on hand but not pictured. */
+  have: string[];
+};
+
+export type ScanResult = { foodIds: string[]; seen: string[] };
+
 export type Targets = Nutrients;
