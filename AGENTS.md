@@ -38,6 +38,8 @@ This repo is one Next.js app holding many small, self-contained prototypes (apps
 
 If Playwright has no browser yet: `npx playwright install chromium`.
 
+Cursor cloud agents use `.cursor/environment.json`: its `install` runs `npm ci` and `npx playwright install --with-deps chromium`, so a new chat starts with dependencies and the thumbnail browser ready. If `package.json` changed on your branch, rerun `npm install`.
+
 ## Environment variables
 
 | Name | Required | Purpose |
