@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { ControlPanel, ControlsLayout, useControls } from "@/components/control-panel";
+import { useControls } from "@/components/control-panel";
+import { Settings } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { usePersistentState } from "@/hooks/use-persistent-state";
 import { DailySummary } from "./daily-summary";
@@ -35,6 +36,7 @@ import {
   toggleShopping,
   withoutOnHand,
 } from "./shopping";
+import { SettingsPanel } from "./settings-panel";
 import { ShoppingList } from "./shopping-list";
 import { Suggestions } from "./suggestions";
 import type { Diet, LogEntry, Pantry, ParsedItem, ScanItem, ShoppingItem, SuggestFrom } from "./types";
@@ -126,7 +128,7 @@ export function MealPlanner() {
       : undefined;
 
   return (
-    <ControlsLayout panel={<ControlPanel controls={controls} />}>
+    <main className="mx-auto w-full max-w-2xl px-4 pt-4 pb-16 sm:px-6">
       <Tabs value={tab} onValueChange={setTab} className="gap-6">
         <div className="flex flex-col gap-3">
           <h1 className="text-lg font-medium">Meal Planner</h1>
@@ -134,6 +136,10 @@ export function MealPlanner() {
             <TabsTrigger value="today">Today</TabsTrigger>
             <TabsTrigger value="pantry">Ingredients I have</TabsTrigger>
             <TabsTrigger value="shopping">Shopping list</TabsTrigger>
+            <TabsTrigger value="settings" aria-label="Settings" className="max-w-11 sm:max-w-none">
+              <Settings />
+              <span className="hidden sm:inline">Settings</span>
+            </TabsTrigger>
           </TabsList>
         </div>
         <TabsContent value="today" className="flex flex-col gap-6 text-base">
@@ -203,7 +209,10 @@ export function MealPlanner() {
             }
           />
         </TabsContent>
+        <TabsContent value="settings" className="text-base">
+          <SettingsPanel controls={controls} />
+        </TabsContent>
       </Tabs>
-    </ControlsLayout>
+    </main>
   );
 }
