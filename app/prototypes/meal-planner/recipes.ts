@@ -61,6 +61,12 @@ export const DISHES_BY_KIND: Record<MealKind, Dish[]> = {
   snack: DISHES.filter((d) => d.kinds.includes("snack")),
 };
 
+/** The recipe page for a dish, opened at the planned portion. */
+export function recipeHref(dish: Dish, grams?: number): string {
+  const code = dish.id.replace(/^dish-/, "");
+  return `/prototypes/meal-planner/recipe/${code}${grams ? `?g=${grams}` : ""}`;
+}
+
 export function dishFood(id: string): Food | undefined {
   return DISH_BY_ID.get(id)?.food;
 }

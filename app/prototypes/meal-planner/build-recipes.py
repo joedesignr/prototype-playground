@@ -22,6 +22,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 OUT = HERE / "recipes.json"
+DETAILS_OUT = HERE / "recipe-details.json"
 URL = "https://fdc.nal.usda.gov/fdc-datasets/FoodData_Central_survey_food_json_2024-10-31.zip"
 CITATION = (
     "U.S. Department of Agriculture, Agricultural Research Service. FoodData Central. "
@@ -657,6 +658,64 @@ def tidy(name: str) -> str:
     return name[:1].upper() + name[1:]
 
 
+UNITS = {"C": ("cup", "cups"), "CP": ("cup", "cups"), "TB": ("tbsp", "tbsp"), "TS": ("tsp", "tsp"),
+         "LB": ("lb", "lb"), "OZ": ("oz", "oz"), "FO": ("fl oz", "fl oz"), "PT": ("pint", "pints"), "QT": ("quart", "quarts")}
+FRACTIONS = {0.25: "¼", 0.33: "⅓", 0.5: "½", 0.67: "⅔", 0.75: "¾"}
+
+
+def amount_text(amount: float) -> str:
+    whole = int(amount)
+    rest = round(amount - whole, 2)
+    frac = FRACTIONS.get(rest, "")
+    if rest and not frac:
+        return f"{amount:g}"
+    return f"{whole or ''}{frac}" or "0"
+
+
+def measure(item: dict) -> str:
+    """The recipe's own household measure ("1½ lb", "2 cloves"), or "" when it was given in grams."""
+    amount = item.get("amount") or 0
+    unit = (item.get("unit") or "").upper()
+    if amount <= 0 or unit in ("GM", "WO"):
+        return ""
+    if unit in UNITS:
+        one, many = UNITS[unit]
+        return f"{amount_text(amount)} {one if amount <= 1 else many}"
+    text = re.sub(r"\s*\(.*?\)", "", item.get("portionDescription") or "").strip()
+    if not text or text.upper() == "NONE":
+        return ""
+    match = re.match(r"^1\s+(.*)$", text)
+    if match:
+        return f"{amount_text(amount)} {match.group(1)}"
+    return f"{amount_text(amount)} × {text}"
+
+
+def details(food: dict, by_code: dict) -> list:
+    """[moisture change % while cooking, [[name, USDA description, grams, measure, basic]]] for the detail page."""
+    attributes = food.get("foodAttributes") or []
+    moisture = 0.0
+    for a in attributes:
+        found = re.match(r"Moisture change:\s*(-?[\d.]+)%", a.get("value") or "")
+        if found:
+            moisture = float(found.group(1))
+    rows = []
+    for item in food.get("inputFoods") or []:
+        weight = item.get("ingredientWeight") or 0
+        if weight <= 0:
+            continue
+        code = item.get("ingredientCode") or 0
+        sub = by_code.get(code) if code >= 10_000_000 else None
+        description = (sub or {}).get("description") or item.get("ingredientDescription") or item.get("foodDescription") or ""
+        plain = re.sub(r"\s+as ingredient in .*$", "", description, flags=re.I)
+        plain = re.sub(r",\s*(cooked,\s*)?as ingredient\b.*$|,\s*for use on a sandwich\b.*$|,\s*100%$", "", plain, flags=re.I)
+        name = grocery(plain)
+        if sub is not None and name == plain.lower().split(",")[0].strip() and "," in plain:
+            name = tidy(plain)
+        basic = is_basic(plain, name) or bool(HIDDEN.match(description))
+        rows.append([name, description, round(weight, 1), measure(item), 1 if basic else 0])
+    return [moisture, rows]
+
+
 def main() -> None:
     foods = download()
     by_code = {int(f["foodCode"]): f for f in foods}
@@ -678,6 +737,7 @@ def main() -> None:
     grocery_index: dict[str, int] = {}
     groceries: list[list] = []
     dishes = []
+    recipe_details: dict[str, list] = {}
     for name, variants in sorted(groups.items()):
         variants.sort(key=lambda v: v[0])
         _, food, kinds = variants[0]
@@ -723,6 +783,7 @@ def main() -> None:
         if not kinds:
             continue
         dishes.append([int(food["foodCode"]), name, kinds, diet(parts, name), round(grams), unit, *values, items])
+        recipe_details[str(food["foodCode"])] = details(food, by_code)
 
     families = {f: sorted(m) for f, m in FAMILIES.items() if f in grocery_index}
     OUT.write_text(
@@ -732,6 +793,7 @@ def main() -> None:
         ),
         encoding="utf-8",
     )
+    DETAILS_OUT.write_text(json.dumps(recipe_details, separators=(",", ":"), ensure_ascii=False), encoding="utf-8")
     print(f"{len(dishes)} dishes, {len(groceries)} groceries → {OUT.relative_to(HERE.parent.parent.parent)}")
 
 
