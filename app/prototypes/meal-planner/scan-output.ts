@@ -21,18 +21,60 @@ function readItems(raw: string): ScanResult | undefined {
     }
   }
   if (typeof parsed !== "object" || parsed === null) return undefined;
-  const items = Array.isArray(parsed) ? parsed : (parsed as { items?: unknown }).items;
+  const record = parsed as { items?: unknown; ingredients?: unknown; foods?: unknown };
+  const items = Array.isArray(parsed) ? parsed : (record.items ?? record.ingredients ?? record.foods);
   if (!Array.isArray(items)) return undefined;
 
   const foodIds = new Set<string>();
   const seen: string[] = [];
   for (const item of items) {
+    if (typeof item === "string" && item.trim()) {
+      seen.push(item.trim().slice(0, 60));
+      continue;
+    }
     if (typeof item !== "object" || item === null) continue;
-    const { name, foodId } = item as { name?: unknown; foodId?: unknown };
+    const { name, foodId, id } = item as { name?: unknown; foodId?: unknown; id?: unknown };
     if (typeof name === "string" && name.trim()) seen.push(name.trim().slice(0, 60));
-    if (typeof foodId === "string" && FOOD_BY_ID.has(foodId)) foodIds.add(foodId);
+    const chosen = typeof foodId === "string" && foodId ? foodId : typeof id === "string" ? id : "";
+    if (FOOD_BY_ID.has(chosen)) foodIds.add(chosen);
+  }
+  if (foodIds.size === 0 && seen.length > 0) {
+    const matched = matchFoodMentions(seen.join("\n"));
+    for (const id of matched?.foodIds ?? []) foodIds.add(id);
   }
   return { foodIds: [...foodIds], seen: seen.slice(0, 80) };
+}
+
+const MENTIONS = FOODS.flatMap((food) =>
+  [food.name, ...food.aliases, food.id.replaceAll("-", " ")].map((label) => ({
+    id: food.id,
+    label: label.toLowerCase(),
+  })),
+).sort((a, b) => b.label.length - a.label.length);
+
+/** Foods named in prose, when the model never returned the JSON list. Longer names win. */
+function matchFoodMentions(text: string): ScanResult | undefined {
+  const lower = text.toLowerCase();
+  const taken: { start: number; end: number }[] = [];
+  const found = new Set<string>();
+  const seen: string[] = [];
+  for (const { id, label } of MENTIONS) {
+    if (label.length < 3 || found.has(id)) continue;
+    const pattern = new RegExp(`(^|[^a-z0-9])(${label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")})(?=[^a-z0-9]|$)`, "g");
+    let match: RegExpExecArray | null;
+    while ((match = pattern.exec(lower))) {
+      const start = match.index + match[1].length;
+      const end = start + label.length;
+      if (taken.some((span) => start >= span.start && end <= span.end)) continue;
+      taken.push({ start, end });
+      found.add(id);
+      seen.push(label);
+      break;
+    }
+  }
+  // A reasoning dump of the whole ingredient list matches almost everything.
+  if (found.size === 0 || found.size > 12) return undefined;
+  return { foodIds: [...found], seen: seen.slice(0, 80) };
 }
 
 /**
@@ -60,5 +102,5 @@ export function parseScanOutput(text: string): ScanResult | undefined {
       if (parsed) return parsed;
     }
   }
-  return undefined;
+  return matchFoodMentions(trimmed);
 }

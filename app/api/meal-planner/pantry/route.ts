@@ -15,7 +15,7 @@ const SYSTEM = `You look at photos of a home fridge, freezer or pantry and list 
 
 Rules:
 - Only list items that are visible or clearly labeled. Never guess what might be behind doors, in opaque containers, or out of frame.
-- Map each item to the single closest id from the ingredient list when it is the same ingredient or an obvious substitute a home cook would use (chicken thighs -> chicken, sourdough loaf -> toast, baby spinach -> spinach, any plain yogurt tub labeled Greek -> greek-yogurt). Use null when nothing on the list fits.
+- Map each item to the single closest id from the ingredient list when it is the same ingredient or an obvious substitute a home cook would use (chicken thighs -> chicken, sourdough loaf -> toast, baby spinach -> spinach, any plain yogurt tub labeled Greek -> greek-yogurt). Use an empty string when nothing on the list fits.
 - One entry per distinct ingredient. Keep names short and plain, like "eggs" or "red bell peppers".
 - Respond with JSON only, no prose: {"items":[{"name":"eggs","foodId":"egg"}]}. Use {"items":[]} if the photos show no food.`;
 

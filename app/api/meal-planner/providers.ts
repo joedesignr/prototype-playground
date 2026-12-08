@@ -69,10 +69,8 @@ function failureMessage(provider: Provider, status: number, body: string): strin
     .slice(0, 180);
   console.error(`meal-planner ${provider} call failed`, status, detail);
   if (/image|mime|decode|inline data/i.test(detail)) return "That photo couldn't be read. Try another one.";
-  if (status === 404 || /not found|is not found|not supported/i.test(detail)) {
-    return `${NAME[provider]} couldn't scan that photo. Try again.`;
-  }
-  if (status === 400) return `${NAME[provider]} rejected the scan. Try again.`;
+  if (detail) return `${NAME[provider]}: ${detail}`;
+  if (status === 404) return `${NAME[provider]} couldn't scan that photo. Try again.`;
   return "Couldn't read the photos. Try again.";
 }
 
@@ -136,7 +134,7 @@ async function callOpenRouter(call: Call, model: string, free: boolean): Promise
     if (response.ok) {
       const body = (await response.json().catch(() => null)) as { choices?: { message?: { content?: unknown } }[] } | null;
       const content = body?.choices?.[0]?.message?.content;
-      return typeof content === "string" ? { kind: "ok", text: content } : { kind: "failed", message: "Couldn't read the photos. Try again." };
+      return typeof content === "string" ? { kind: "ok", text: content } : { kind: "failed", message: "OpenRouter returned no reading. Try again." };
     }
     if (free && response.status === 429) {
       // The daily cap was checked up front, so this is the 20-per-minute cap; wait once if it's short.
@@ -187,27 +185,48 @@ async function callResponses(provider: "openai" | "xai", { key, system, photos, 
   });
   if (!response.ok) return httpOutcome(provider, response.status, await readError(response));
   const body = (await response.json().catch(() => null)) as {
-    output?: { type?: string; content?: { type?: string; text?: unknown }[] }[];
+    output_text?: unknown;
+    output?: { type?: string; content?: unknown; text?: unknown }[];
   } | null;
-  const text = (body?.output ?? [])
-    .filter((item) => item.type === "message")
-    .flatMap((item) => item.content ?? [])
-    .map((part) => (part.type === "output_text" && typeof part.text === "string" ? part.text : ""))
-    .join("");
-  return text ? { kind: "ok", text } : { kind: "failed", message: "Couldn't read the photos. Try again." };
+  const text = responseText(body);
+  return text ? { kind: "ok", text } : { kind: "failed", message: `${NAME[provider]} returned no reading. Try again.` };
 }
 
-/** OpenAPI schema. `responseSchema` is what Gemini enforces; `responseJsonSchema` is not. */
+/** Text from a Responses API body. Reasoning items are skipped when a message is present. */
+function responseText(body: { output_text?: unknown; output?: { type?: string; content?: unknown; text?: unknown }[] } | null): string {
+  if (!body) return "";
+  if (typeof body.output_text === "string" && body.output_text.trim()) return body.output_text;
+  const chunks: string[] = [];
+  for (const item of body.output ?? []) {
+    if (item.type && item.type !== "message") continue;
+    if (typeof item.text === "string" && item.text) chunks.push(item.text);
+    if (typeof item.content === "string" && item.content) chunks.push(item.content);
+    if (!Array.isArray(item.content)) continue;
+    for (const part of item.content) {
+      if (!part || typeof part !== "object") continue;
+      const text = (part as { text?: unknown }).text;
+      if (typeof text === "string" && text) chunks.push(text);
+    }
+  }
+  return chunks.join("\n");
+}
+
+/**
+ * JSON Schema for the Developer API field `responseJsonSchema`.
+ * `foodId` is a string so the schema stays in the subset Gemini accepts; "" means no match.
+ */
 const SCAN_SCHEMA = {
   type: "object",
+  additionalProperties: false,
   properties: {
     items: {
       type: "array",
       items: {
         type: "object",
+        additionalProperties: false,
         properties: {
           name: { type: "string" },
-          foodId: { type: "string", nullable: true },
+          foodId: { type: "string" },
         },
         required: ["name", "foodId"],
       },
@@ -222,7 +241,7 @@ type GeminiBody = {
   promptFeedback?: { blockReason?: string };
 };
 
-function geminiRequest(system: string, photos: Photo[], prompt: string, mode: "schema" | "plain") {
+function geminiRequest(system: string, photos: Photo[], prompt: string, schema: boolean, thinking: boolean) {
   return {
     systemInstruction: { parts: [{ text: system }] },
     contents: [
@@ -232,13 +251,19 @@ function geminiRequest(system: string, photos: Photo[], prompt: string, mode: "s
       },
     ],
     generationConfig: {
-      // Thinking tokens count against maxOutputTokens. A low cap comes back empty.
-      thinkingConfig: { thinkingLevel: "LOW" },
-      ...(mode === "schema"
-        ? { responseMimeType: "application/json", responseSchema: SCAN_SCHEMA }
-        : {}),
+      // No maxOutputTokens: that cap includes thinking tokens and can erase the answer.
+      responseMimeType: "application/json",
+      ...(schema ? { responseJsonSchema: SCAN_SCHEMA } : {}),
+      ...(thinking ? { thinkingConfig: { thinkingLevel: "MINIMAL" } } : {}),
     },
   };
+}
+
+function partText(parts: GeminiPart[], thought: boolean): string {
+  return parts
+    .filter((part) => (part.thought === true) === thought && typeof part.text === "string" && part.text)
+    .map((part) => part.text as string)
+    .join("\n");
 }
 
 function geminiOutcome(body: GeminiBody | null): Outcome {
@@ -247,11 +272,10 @@ function geminiOutcome(body: GeminiBody | null): Outcome {
     return { kind: "failed", message: "Google blocked that photo. Try another one." };
   }
   const candidate = body?.candidates?.[0];
-  // The food list can sit in a thought part. Empty parts are just the thought signature.
-  const text = (candidate?.content?.parts ?? [])
-    .map((part) => (typeof part.text === "string" ? part.text : ""))
-    .filter(Boolean)
-    .join("\n");
+  const parts = candidate?.content?.parts ?? [];
+  // The answer is the visible part. Thoughts are only a fallback, so a reasoning
+  // dump of the ingredient list is not treated as what the photo shows.
+  const text = partText(parts, false) || partText(parts, true);
   if (text) return { kind: "ok", text };
   if (candidate?.finishReason === "MAX_TOKENS") return { kind: "failed", message: "The scan was cut off. Try again." };
   const reason = candidate?.finishReason ? ` (${candidate.finishReason})` : "";
@@ -263,18 +287,20 @@ type GoogleError = {
 };
 
 async function callGemini({ key, system, photos, prompt }: Call): Promise<Outcome> {
-  let mode: "schema" | "plain" = "schema";
+  let schema = true;
+  let thinking = true;
   let rateRetried = false;
   for (;;) {
     const response = await fetch(`${base.gemini()}/models/${MODELS.gemini}:generateContent`, {
       method: "POST",
       headers: { "x-goog-api-key": key, "Content-Type": "application/json" },
-      body: JSON.stringify(geminiRequest(system, photos, prompt, mode)),
+      body: JSON.stringify(geminiRequest(system, photos, prompt, schema, thinking)),
     });
     if (response.ok) {
       const outcome = geminiOutcome((await response.json().catch(() => null)) as GeminiBody | null);
-      if (outcome.kind === "ok" || mode === "plain") return outcome;
-      mode = "plain";
+      if (outcome.kind === "ok" || (!schema && !thinking)) return outcome;
+      if (schema) schema = false;
+      else thinking = false;
       continue;
     }
     const raw = await readError(response);
@@ -284,9 +310,10 @@ async function callGemini({ key, system, photos, prompt }: Call): Promise<Outcom
     } catch {
       error = undefined;
     }
-    // A schema Gemini rejects should not hide the photo. Ask once in plain text.
-    if (response.status === 400 && mode === "schema" && !/API_KEY_INVALID|API key not valid/i.test(raw)) {
-      mode = "plain";
+    // Drop the schema, then the thinking level, before giving up. JSON mode stays on.
+    if (response.status === 400 && (schema || thinking) && !/API_KEY_INVALID|API key not valid/i.test(raw)) {
+      if (schema) schema = false;
+      else thinking = false;
       continue;
     }
     if (response.status === 429) {
@@ -377,14 +404,14 @@ export async function scanFreeFirst<T>(
     if (rejected.includes(step.provider)) continue;
     const outcome = await step.run().catch((error: unknown): Outcome => {
       console.error(`meal-planner ${step.provider} unreachable`, error instanceof Error ? error.message : error);
-      return { kind: "failed", message: "Couldn't read the photos. Try again." };
+      return { kind: "failed", message: `${NAME[step.provider]} couldn't be reached. Try again.` };
     });
     if (outcome.kind === "ok") {
       const value = parse(outcome.text);
       if (value !== undefined) {
         return { ok: true, value, billing: { provider: step.provider, free: step.free, fellBack: !step.free && freeTried }, rejected };
       }
-      last = { kind: "failed", message: "Couldn't read the photos. Try again." };
+      last = { kind: "failed", message: "No food was recognized in that photo. Try a closer one." };
     } else {
       if (outcome.kind === "rejected") rejected.push(step.provider);
       last = outcome;
