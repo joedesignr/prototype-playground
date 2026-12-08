@@ -65,18 +65,26 @@ export type PlannedMeal = {
 
 export type Supplement = { name: string; dose: string; covers: MicroKey };
 
-/** What today's kitchen photos showed, plus ingredients the user says they have anyway. */
-export type Pantry = {
-  /** Local date key the photos were taken; other days are ignored. */
-  date: string;
-  photos: number;
-  /** Curated food ids seen in the photos. */
-  found: string[];
-  /** Curated food ids the user marked as on hand but not pictured. */
-  have: string[];
+/** One ingredient on hand. `foodId` links it to a curated food the planner can cook with. */
+export type PantryItem = {
+  name: string;
+  foodId: string | null;
+  /** "scan" came from a photo or receipt; "manual" was marked on hand by the user. */
+  source: "scan" | "manual";
 };
 
-export type ScanResult = { foodIds: string[]; seen: string[]; billing?: Billing };
+/** Ingredients I have. Kept across days until the user removes them. */
+export type Pantry = { photos: number; items: PantryItem[] };
+
+export type ShoppingItem = {
+  name: string;
+  foodId: string | null;
+  /** Already sent to Reminders, so it isn't sent twice. */
+  sent: boolean;
+};
+
+export type ScanItem = { name: string; foodId: string | null };
+export type ScanResult = { foodIds: string[]; seen: string[]; items: ScanItem[]; billing?: Billing };
 
 export type Targets = Nutrients;
 export type AiProvider = "gemini" | "openrouter" | "anthropic" | "openai" | "xai";

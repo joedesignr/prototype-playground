@@ -1,12 +1,11 @@
 "use client";
 
-import { ShoppingCart } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { Badge } from "@/components/ui/badge";
 import { collapse } from "@/lib/motion";
 import { KitchenScan } from "./kitchen-scan";
-import { SuggestionCard } from "./suggestion-card";
-import type { Nutrients, Pantry, PlannedMeal, Supplement, Targets } from "./types";
+import { SuggestionCard, type Stock } from "./suggestion-card";
+import type { Nutrients, Pantry, PlannedMeal, ScanItem, Supplement, Targets } from "./types";
 
 type SuggestionsProps = {
   plan: PlannedMeal[];
@@ -15,11 +14,11 @@ type SuggestionsProps = {
   targets: Targets;
   onLog: (meal: PlannedMeal) => void;
   onSwap: (slotLabel: string, mealId: string) => void;
-  /** Today's kitchen photos, or null. */
-  pantry: Pantry | null;
-  onScanned: (photos: number, foodIds: string[]) => void;
-  onClearPantry: () => void;
-  onToggleHave: (slotLabel: string, mealId: string, foodId: string) => void;
+  pantry: Pantry;
+  /** Shopping-list markers, or undefined when nothing is on hand yet. */
+  stock?: Omit<Stock, "onToggleHave"> & { onToggleHave: (slotLabel: string, mealId: string, foodId: string) => void };
+  onScanned: (photos: number, items: ScanItem[]) => void;
+  onShowPantry: () => void;
 };
 
 export function Suggestions({
@@ -30,15 +29,15 @@ export function Suggestions({
   onLog,
   onSwap,
   pantry,
+  stock,
   onScanned,
-  onClearPantry,
-  onToggleHave,
+  onShowPantry,
 }: SuggestionsProps) {
-  const found = new Set(pantry?.found ?? []);
-  const have = new Set(pantry?.have ?? []);
   const anyToBuy =
-    pantry !== null &&
-    plan.some((meal) => meal.ingredients.some(({ food }) => !found.has(food.id) && !have.has(food.id)));
+    stock !== undefined &&
+    plan.some((meal) =>
+      meal.ingredients.some(({ food }) => !stock.scanned.has(food.id) && !stock.marked.has(food.id)),
+    );
 
   return (
     <section aria-label="Suggestions" className="flex flex-col gap-3">
@@ -49,13 +48,12 @@ export function Suggestions({
           {Math.round(projected.protein)}/{Math.round(targets.protein)}g
         </p>
       </div>
-      <KitchenScan pantry={pantry} onScanned={onScanned} onClear={onClearPantry} />
+      <KitchenScan count={pantry.items.length} photos={pantry.photos} onScanned={onScanned} onShowList={onShowPantry} />
       <AnimatePresence initial={false}>
         {anyToBuy && (
           <motion.div key="hint" {...collapse}>
-            <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-              <ShoppingCart className="size-3.5 shrink-0" aria-hidden />
-              Not in your photos. Tap it if you have it anyway.
+            <p className="text-xs text-muted-foreground">
+              Not on hand: tap the cart to add it to your shopping list, or the box if you have it.
             </p>
           </motion.div>
         )}
@@ -71,8 +69,8 @@ export function Suggestions({
             <SuggestionCard
               meal={meal}
               stock={
-                pantry
-                  ? { found, have, onToggleHave: (foodId) => onToggleHave(meal.slot.label, meal.template.id, foodId) }
+                stock
+                  ? { ...stock, onToggleHave: (foodId) => stock.onToggleHave(meal.slot.label, meal.template.id, foodId) }
                   : undefined
               }
               onLog={() => onLog(meal)}

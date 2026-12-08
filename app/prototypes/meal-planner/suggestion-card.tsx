@@ -1,19 +1,22 @@
-import { Check, PackageCheck, ShoppingCart } from "lucide-react";
+import { Check, ListChecks, PackageCheck, ShoppingCart } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { formatPortion } from "./nutrition";
 import type { PlannedMeal } from "./types";
 
-type Stock = {
-  /** Ingredient ids seen in today's photos. */
-  found: Set<string>;
+export type Stock = {
+  /** Ingredient ids from a scan. */
+  scanned: Set<string>;
   /** Ingredient ids the user marked as on hand. */
-  have: Set<string>;
+  marked: Set<string>;
+  /** Ingredient ids on the shopping list. */
+  listed: Set<string>;
   onToggleHave: (foodId: string) => void;
+  onToggleShopping: (foodId: string) => void;
 };
 
 type SuggestionCardProps = {
   meal: PlannedMeal;
-  /** Present only when there are kitchen photos from today. */
+  /** Present only when there is something in Ingredients I have. */
   stock?: Stock;
   onLog: () => void;
   onSwap: (mealId: string) => void;
@@ -22,7 +25,7 @@ type SuggestionCardProps = {
 export function SuggestionCard({ meal, stock, onLog, onSwap }: SuggestionCardProps) {
   const n = meal.nutrients;
   const toBuy = stock
-    ? meal.ingredients.filter(({ food }) => !stock.found.has(food.id) && !stock.have.has(food.id)).length
+    ? meal.ingredients.filter(({ food }) => !stock.scanned.has(food.id) && !stock.marked.has(food.id)).length
     : 0;
 
   return (
@@ -57,37 +60,70 @@ export function SuggestionCard({ meal, stock, onLog, onSwap }: SuggestionCardPro
       </div>
       <ul className="flex flex-col gap-1 text-sm">
         {meal.ingredients.map(({ food, grams }) => {
-          const inPhoto = stock?.found.has(food.id) ?? false;
-          const marked = stock?.have.has(food.id) ?? false;
+          const scanned = stock?.scanned.has(food.id) ?? false;
+          const marked = stock?.marked.has(food.id) ?? false;
+          const listed = stock?.listed.has(food.id) ?? false;
+          const missing = stock !== undefined && !scanned && !marked;
           return (
             <li key={food.id} className="flex items-center gap-3">
-              <span className="min-w-0 flex-1 truncate">{food.name}</span>
-              <span className="shrink-0 text-muted-foreground tabular-nums">{formatPortion(food, grams)}</span>
-              {stock &&
-                (inPhoto ? (
-                  <span className="size-11 shrink-0 sm:size-7" aria-hidden />
-                ) : (
-                  <Button
-                    variant={marked ? "ghost" : "outline"}
-                    size="icon"
-                    aria-pressed={marked}
-                    data-stock={marked ? "have" : "buy"}
-                    className={
-                      marked
-                        ? "size-11 shrink-0 text-muted-foreground sm:size-7"
-                        : "size-11 shrink-0 border-dashed border-foreground/40 sm:size-7"
-                    }
-                    title={marked ? "You have this. Tap to undo." : "Not in your photos. Tap if you have it."}
-                    aria-label={
-                      marked
-                        ? `${food.name}: marked as on hand. Undo`
-                        : `${food.name}: not in your photos, needs a shopping trip. Mark as on hand`
-                    }
-                    onClick={() => stock.onToggleHave(food.id)}
-                  >
-                    {marked ? <PackageCheck /> : <ShoppingCart />}
-                  </Button>
-                ))}
+              <span
+                className={
+                  stock
+                    ? "flex min-w-0 flex-1 flex-col sm:flex-row sm:items-center sm:gap-3"
+                    : "flex min-w-0 flex-1 items-center gap-3"
+                }
+              >
+                <span className="min-w-0 flex-1 truncate">{food.name}</span>
+                <span
+                  className={
+                    stock
+                      ? "shrink-0 text-xs text-muted-foreground tabular-nums sm:text-sm"
+                      : "shrink-0 text-muted-foreground tabular-nums"
+                  }
+                >
+                  {formatPortion(food, grams)}
+                </span>
+              </span>
+              {stock && (
+                <span className="flex shrink-0 gap-1">
+                  {missing && (
+                    <Button
+                      variant={listed ? "secondary" : "outline"}
+                      size="icon"
+                      aria-pressed={listed}
+                      data-stock={listed ? "listed" : "buy"}
+                      className={
+                        listed ? "size-11 sm:size-7" : "size-11 border-dashed border-foreground/40 sm:size-7"
+                      }
+                      title={listed ? "On your shopping list. Tap to remove." : "Add to your shopping list."}
+                      aria-label={
+                        listed
+                          ? `${food.name}: on your shopping list. Remove from list`
+                          : `${food.name}: not on hand. Add to shopping list`
+                      }
+                      onClick={() => stock.onToggleShopping(food.id)}
+                    >
+                      {listed ? <ListChecks /> : <ShoppingCart />}
+                    </Button>
+                  )}
+                  {scanned ? (
+                    <span className="size-11 sm:size-7" aria-hidden />
+                  ) : (
+                    <Button
+                      variant={marked ? "secondary" : "ghost"}
+                      size="icon"
+                      aria-pressed={marked}
+                      data-stock={marked ? "have" : "not-have"}
+                      className={marked ? "size-11 sm:size-7" : "size-11 text-muted-foreground sm:size-7"}
+                      title={marked ? "You have this. Tap to undo." : "Tap if you have it."}
+                      aria-label={marked ? `${food.name}: marked as on hand. Undo` : `${food.name}: I have this`}
+                      onClick={() => stock.onToggleHave(food.id)}
+                    >
+                      <PackageCheck />
+                    </Button>
+                  )}
+                </span>
+              )}
             </li>
           );
         })}
