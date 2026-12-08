@@ -211,6 +211,13 @@ Every prototype has a `HOW_IT_WORKS.md`, kept current on every change, with thes
 - Parse JSON from model output defensively: extract the first `{…}` block, `try`/`catch` the parse, validate the shape.
 - Always wrap API routes in `try`/`catch` and return proper status codes (400 bad input, 401/403, 502 upstream model failure, 500 otherwise) with a JSON `{ error }` body.
 
+### Native-app readiness
+
+Some prototypes may become native apps (iOS), so the data behind their pages must also be reachable as JSON.
+
+- **Meal Planner recipes:** every recipe page (`/prototypes/meal-planner/recipe/<id>`) has a JSON twin at `GET /api/meal-planner/recipe/<id>` with the same query (`g`, `s`). Both are built from `loadRecipe` in `recipe-details.ts`. When you add a recipe field, section or a new recipe-style page, add it to `recipeJson` (or a new route under `app/api/meal-planner/`) **in the same change**, and document the shape in its `HOW_IT_WORKS.md`. Never compute recipe data only inside a React component.
+- In general, a page that shows server-side data reads it through one plain function, and a JSON route under `app/api/<slug>/` calls the same function. Keep links stable and ID-based so they can later work as universal links.
+
 ### Storage
 
 - Never touch `localStorage` directly. Use `lib/storage.ts` (`readStorage` / `writeStorage`, all wrapped in try/catch) or `usePersistentState(<slug>, name, initial, sanitize)`.
