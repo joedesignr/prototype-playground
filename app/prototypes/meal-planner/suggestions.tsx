@@ -1,7 +1,9 @@
 "use client";
 
+import { Shuffle } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { collapse } from "@/lib/motion";
 import { KitchenScan } from "./kitchen-scan";
@@ -21,7 +23,8 @@ type SuggestionsProps = {
   slotsLeft: number;
   pantry: Pantry;
   /** Shopping-list markers, or undefined when nothing is on hand yet. */
-  stock?: Omit<Stock, "onToggleHave"> & { onToggleHave: (slotLabel: string, mealId: string, foodId: string) => void };
+  stock?: Omit<Stock, "onToggleHave"> & { onToggleHave: (slotLabel: string, dishId: string, grocery: string) => void };
+  onShuffle: () => void;
   onScanned: (photos: number, items: ScanItem[]) => void;
   onShowPantry: () => void;
 };
@@ -40,12 +43,10 @@ export function Suggestions({
   stock,
   onScanned,
   onShowPantry,
+  onShuffle,
 }: SuggestionsProps) {
   const anyToBuy =
-    stock !== undefined &&
-    plan.some((meal) =>
-      meal.ingredients.some(({ food }) => !stock.scanned.has(food.id) && !stock.marked.has(food.id)),
-    );
+    stock !== undefined && plan.some((meal) => meal.ingredients.some(({ name }) => stock.status(name) === "missing"));
 
   return (
     <section aria-label="Suggestions" className="flex flex-col gap-3">
@@ -56,6 +57,7 @@ export function Suggestions({
           {Math.round(projected.protein)}/{Math.round(targets.protein)}g
         </p>
       </div>
+      <div className="flex gap-2">
       <ToggleGroup
         type="single"
         variant="outline"
@@ -65,7 +67,7 @@ export function Suggestions({
           if (value === "any" || value === "have") onFromChange(value);
         }}
         aria-label="Build suggestions from"
-        className="w-full"
+        className="min-w-0 flex-1"
       >
         <ToggleGroupItem value="any" className="h-11 flex-1 text-muted-foreground data-[state=on]:text-foreground sm:h-8">
           Any ingredients
@@ -74,6 +76,16 @@ export function Suggestions({
           Only what I have
         </ToggleGroupItem>
       </ToggleGroup>
+      <Button
+        variant="outline"
+        className="size-11 shrink-0 sm:h-8 sm:w-auto"
+        aria-label="Shuffle suggestions"
+        onClick={onShuffle}
+      >
+        <Shuffle />
+        <span className="hidden sm:inline">Shuffle</span>
+      </Button>
+      </div>
       <KitchenScan count={pantry.items.length} photos={pantry.photos} onScanned={onScanned} onShowList={onShowPantry} />
       <AnimatePresence initial={false}>
         {anyToBuy && (
@@ -109,7 +121,7 @@ export function Suggestions({
               meal={meal}
               stock={
                 stock
-                  ? { ...stock, onToggleHave: (foodId) => stock.onToggleHave(meal.slot.label, meal.template.id, foodId) }
+                  ? { ...stock, onToggleHave: (grocery) => stock.onToggleHave(meal.slot.label, meal.dish.id, grocery) }
                   : undefined
               }
               onLog={() => onLog(meal)}

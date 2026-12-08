@@ -4,7 +4,7 @@ import { X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { Button } from "@/components/ui/button";
 import { collapse } from "@/lib/motion";
-import { FOODS } from "./foods";
+import { claims } from "./grocery-match";
 import { KitchenScan } from "./kitchen-scan";
 import { itemKey } from "./pantry";
 import type { Pantry, ScanItem } from "./types";
@@ -42,7 +42,13 @@ export function PantryList({ pantry, onScanned, onRemove, onClear }: PantryListP
               <div className="flex items-center gap-3 py-0.5 pl-1">
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-sm">{item.name}</p>
-                  {item.source === "manual" && <p className="text-xs text-muted-foreground">Added by you</p>}
+                  {(item.source === "manual" || claims(item.name).size === 0) && (
+                    <p className="text-xs text-muted-foreground">
+                      {[item.source === "manual" && "Added by you", claims(item.name).size === 0 && "Not in any recipe"]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </p>
+                  )}
                 </div>
                 <Button
                   variant="ghost"
@@ -58,11 +64,6 @@ export function PantryList({ pantry, onScanned, onRemove, onClear }: PantryListP
           ))}
         </AnimatePresence>
       </div>
-      {items.some((item) => item.foodId === null) && (
-        <p className="text-xs text-muted-foreground">
-          Meal suggestions are built from {FOODS.length} common foods, so not every ingredient here changes the plan.
-        </p>
-      )}
     </section>
   );
 }

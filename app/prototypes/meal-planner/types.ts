@@ -45,15 +45,17 @@ export type ParseResult = { items: ParsedItem[]; unknown: string[] };
 
 export type MealKind = "breakfast" | "lunch" | "dinner" | "snack";
 
-export type MealTemplate = {
+/** A grocery in a dish and its share of the dish's ingredient weight. Basics are salt, oil, flour… */
+export type DishIngredient = { name: string; share: number; basic: boolean };
+
+/** A USDA FNDDS dish. `food` carries its cooked nutrients per 100 g and household portion. */
+export type Dish = {
   id: string;
   name: string;
-  kind: MealKind;
-  ingredients: { foodId: string; grams: number }[];
-  /** Recipe ingredients left out because they aren't on hand. */
-  without?: string[];
-  /** Put together from what's on hand rather than a fixed recipe. */
-  built?: boolean;
+  kinds: MealKind[];
+  diet: Diet;
+  food: Food;
+  ingredients: DishIngredient[];
 };
 
 /** "any": closest fit to today's goals. "have": only ingredients in Ingredients I have. */
@@ -63,16 +65,21 @@ export type Slot = { kind: MealKind; label: string; share: number };
 
 export type PlannedMeal = {
   slot: Slot;
-  template: MealTemplate;
-  scale: number;
-  ingredients: { food: Food; grams: number }[];
+  dish: Dish;
+  grams: number;
+  /** Non-basic groceries with approximate grams in this portion. */
+  ingredients: { name: string; grams: number }[];
+  /** Basics the dish also uses (assumed on hand). */
+  basics: string[];
+  /** Groceries left out because they aren't on hand ("Only what I have"). */
+  without: string[];
   nutrients: Nutrients;
-  alternatives: MealTemplate[];
+  alternatives: Dish[];
 };
 
 export type Supplement = { name: string; dose: string; covers: MicroKey };
 
-/** One ingredient on hand. `foodId` links it to a curated food the planner can cook with. */
+/** One ingredient on hand. Matched to recipe groceries by name; `foodId` is the scan's curated match. */
 export type PantryItem = {
   name: string;
   foodId: string | null;

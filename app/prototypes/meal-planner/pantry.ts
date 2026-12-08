@@ -1,4 +1,5 @@
 import { FOOD_BY_ID } from "./foods";
+import { groceryKey, makeMatcher } from "./grocery-match";
 import type { Pantry, PantryItem, ScanItem } from "./types";
 
 export const MAX_PHOTOS = 4;
@@ -6,7 +7,7 @@ export const EMPTY_PANTRY: Pantry = { photos: 0, items: [] };
 
 /** Same ingredient if it links to the same curated food, otherwise the same name. */
 export function itemKey(item: { name: string; foodId: string | null }): string {
-  return item.foodId ?? `name:${item.name.trim().toLowerCase()}`;
+  return item.foodId ?? `name:${groceryKey(item.name)}`;
 }
 
 /** "Sweet potato (baked)" is a nutrition entry; on a list it's "Sweet potato". */
@@ -19,10 +20,9 @@ export function displayName(name: string): string {
   return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
 }
 
-/** Curated ids on hand, or undefined when the list is empty so the planner ignores stock. */
-export function availableIds(pantry: Pantry): Set<string> | undefined {
-  if (pantry.items.length === 0) return undefined;
-  return new Set(pantry.items.flatMap((item) => (item.foodId ? [item.foodId] : [])));
+/** Whether a recipe grocery is covered by something in Ingredients I have. */
+export function onHandMatcher(pantry: Pantry): (grocery: string) => boolean {
+  return makeMatcher(pantry.items.map((item) => item.name));
 }
 
 export function addScan(pantry: Pantry, photos: number, items: ScanItem[]): Pantry {
@@ -37,17 +37,20 @@ export function addScan(pantry: Pantry, photos: number, items: ScanItem[]): Pant
   return { photos: pantry.photos + photos, items: [...pantry.items, ...added] };
 }
 
-export function hasFood(pantry: Pantry, foodId: string): PantryItem | undefined {
-  return pantry.items.find((item) => item.foodId === foodId);
+function markedItem(pantry: Pantry, grocery: string): PantryItem | undefined {
+  const key = groceryKey(grocery);
+  return pantry.items.find((item) => item.source === "manual" && groceryKey(item.name) === key);
 }
 
-/** Marks a curated food as on hand, or removes it if the user marked it earlier. */
-export function toggleHave(pantry: Pantry, foodId: string): Pantry {
-  const existing = hasFood(pantry, foodId);
+export function isMarked(pantry: Pantry, grocery: string): boolean {
+  return markedItem(pantry, grocery) !== undefined;
+}
+
+/** Marks a recipe grocery as on hand, or removes it if the user marked it earlier. */
+export function toggleHave(pantry: Pantry, grocery: string): Pantry {
+  const existing = markedItem(pantry, grocery);
   if (existing) return { ...pantry, items: pantry.items.filter((item) => item !== existing) };
-  const food = FOOD_BY_ID.get(foodId);
-  if (!food) return pantry;
-  return { ...pantry, items: [...pantry.items, { name: groceryName(food.name), foodId, source: "manual" }] };
+  return { ...pantry, items: [...pantry.items, { name: displayName(grocery), foodId: null, source: "manual" }] };
 }
 
 export function addItem(pantry: Pantry, item: ScanItem): Pantry {

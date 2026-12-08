@@ -1,5 +1,6 @@
 import { FOOD_BY_ID } from "./foods";
-import { displayName, groceryName, itemKey } from "./pantry";
+import { groceryKey } from "./grocery-match";
+import { displayName, itemKey, onHandMatcher } from "./pantry";
 import type { PlannedMeal, Pantry, ScanItem, ShoppingItem } from "./types";
 
 /** The name the user's Shortcuts app must have. Kept short so it's easy to type. */
@@ -28,21 +29,27 @@ export function removeShopping(list: ShoppingItem[], key: string): ShoppingItem[
 /** Drops anything now on hand, so a receipt scan after shopping clears what was bought. */
 export function withoutOnHand(list: ShoppingItem[], pantry: Pantry): ShoppingItem[] {
   const have = new Set(pantry.items.map(itemKey));
-  const next = list.filter((item) => !have.has(itemKey(item)));
+  const onHand = onHandMatcher(pantry);
+  const next = list.filter((item) => !have.has(itemKey(item)) && !onHand(item.name));
   return next.length === list.length ? list : next;
 }
 
-/** Ingredients of today's planned meals that aren't on hand, once per food. */
+/** Groceries in today's planned meals that aren't on hand, once each. Basics are assumed. */
 export function missingFromPlan(plan: PlannedMeal[], pantry: Pantry): ScanItem[] {
-  if (pantry.items.length === 0) return [];
-  const have = new Set(pantry.items.map(itemKey));
+  const onHand = onHandMatcher(pantry);
   const out = new Map<string, ScanItem>();
   for (const meal of plan) {
-    for (const { food } of meal.ingredients) {
-      if (!have.has(food.id) && !out.has(food.id)) out.set(food.id, { name: groceryName(food.name), foodId: food.id });
+    for (const { name } of meal.ingredients) {
+      const key = groceryKey(name);
+      if (!onHand(name) && !out.has(key)) out.set(key, { name: displayName(name), foodId: null });
     }
   }
   return [...out.values()];
+}
+
+export function isListed(list: ShoppingItem[], grocery: string): boolean {
+  const key = groceryKey(grocery);
+  return list.some((item) => groceryKey(item.name) === key);
 }
 
 export function listText(items: ShoppingItem[]): string {

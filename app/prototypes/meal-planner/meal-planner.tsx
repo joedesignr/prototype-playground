@@ -7,25 +7,33 @@ import { usePersistentState } from "@/hooks/use-persistent-state";
 import { DailySummary } from "./daily-summary";
 import { CONTROLS, SLUG } from "./data";
 import { FoodLog } from "./food-log";
-import { FOOD_BY_ID } from "./foods";
 import { MealInput } from "./meal-input";
 import { MicronutrientList } from "./micronutrient-list";
 import { add, buildTargets, dayFraction, localDateKey, sanitizeLog, sumLog, zero } from "./nutrition";
 import {
   addItem,
   addScan,
-  availableIds,
+  displayName,
   EMPTY_PANTRY,
-  groceryName,
-  hasFood,
+  isMarked,
   itemKey,
+  onHandMatcher,
   removeItem,
   sanitizePantry,
   toggleHave,
 } from "./pantry";
 import { PantryList } from "./pantry-list";
 import { planDay, remainingSlots, suggestSupplements } from "./planner";
-import { addShopping, missingFromPlan, onList, removeShopping, sanitizeShopping, toggleShopping, withoutOnHand } from "./shopping";
+import {
+  addShopping,
+  isListed,
+  missingFromPlan,
+  onList,
+  removeShopping,
+  sanitizeShopping,
+  toggleShopping,
+  withoutOnHand,
+} from "./shopping";
 import { ShoppingList } from "./shopping-list";
 import { Suggestions } from "./suggestions";
 import type { Diet, LogEntry, Pantry, ParsedItem, ScanItem, ShoppingItem, SuggestFrom } from "./types";
@@ -53,6 +61,7 @@ export function MealPlanner() {
   const [remindersReady, setRemindersReady] = usePersistentState(SLUG, "reminders-ready", false, sanitizeFlag);
   const [from, setFrom] = usePersistentState<SuggestFrom>(SLUG, "suggest-from", "any", sanitizeFrom);
   const [pins, setPins] = useState<Record<string, string>>({});
+  const [shuffles, setShuffles] = useState(0);
   const [tab, setTab] = useState("today");
   const now = useNow();
 
@@ -62,10 +71,16 @@ export function MealPlanner() {
 
   const targets = useMemo(() => buildTargets(v.calories, v.protein, v.carbs), [v.calories, v.protein, v.carbs]);
   const consumed = useMemo(() => sumLog(entries), [entries]);
-  const onlyFrom = useMemo(() => (from === "have" ? (availableIds(pantry) ?? new Set<string>()) : undefined), [from, pantry]);
+  const onHand = useMemo(() => onHandMatcher(pantry), [pantry]);
+  const seed = `${today}:${shuffles}`;
   const plan = useMemo(
-    () => planDay(targets, consumed, hour, v.sleep, v.diet as Diet, pins, onlyFrom),
-    [targets, consumed, hour, v.sleep, v.diet, pins, onlyFrom],
+    () =>
+      planDay(targets, consumed, hour, v.sleep, v.diet as Diet, {
+        pins,
+        onHand: from === "have" ? onHand : undefined,
+        seed,
+      }),
+    [targets, consumed, hour, v.sleep, v.diet, pins, from, onHand, seed],
   );
   const slotsLeft = remainingSlots(hour, v.sleep, targets.kcal - consumed.kcal).length;
   const projected = useMemo(() => plan.reduce((acc, m) => add(acc, m.nutrients), add(zero(), consumed)), [plan, consumed]);
@@ -87,26 +102,20 @@ export function MealPlanner() {
     setShopping((list) => withoutOnHand(list, next));
   }
 
-  function idsBy(source: "scan" | "manual") {
-    return new Set(pantry.items.flatMap((item) => (item.foodId && item.source === source ? [item.foodId] : [])));
-  }
-
   const stock =
     pantry.items.length > 0
       ? {
-          scanned: idsBy("scan"),
-          marked: idsBy("manual"),
-          listed: new Set(shopping.flatMap((item) => (item.foodId ? [item.foodId] : []))),
-          onToggleHave: (slot: string, mealId: string, foodId: string) => {
-            // Keep this meal in its slot so marking an ingredient doesn't swap the card out from under the tap.
-            setPins((p) => ({ ...p, [slot]: mealId }));
-            if (!hasFood(pantry, foodId)) setShopping((list) => removeShopping(list, foodId));
-            setPantry((current) => toggleHave(current, foodId));
+          status: (grocery: string) =>
+            isMarked(pantry, grocery) ? ("marked" as const) : onHand(grocery) ? ("scanned" as const) : ("missing" as const),
+          listed: (grocery: string) => isListed(shopping, grocery),
+          onToggleHave: (slot: string, dishId: string, grocery: string) => {
+            // Keep this dish in its slot so marking an ingredient doesn't swap the card out from under the tap.
+            setPins((p) => ({ ...p, [slot]: dishId }));
+            if (!isMarked(pantry, grocery)) setShopping((list) => removeShopping(list, itemKey({ name: grocery, foodId: null })));
+            setPantry((current) => toggleHave(current, grocery));
           },
-          onToggleShopping: (foodId: string) => {
-            const food = FOOD_BY_ID.get(foodId);
-            if (food) setShopping((list) => toggleShopping(list, { name: groceryName(food.name), foodId }));
-          },
+          onToggleShopping: (grocery: string) =>
+            setShopping((list) => toggleShopping(list, { name: displayName(grocery), foodId: null })),
         }
       : undefined;
 
@@ -129,7 +138,7 @@ export function MealPlanner() {
             supplements={supplements}
             projected={projected}
             targets={targets}
-            onLog={(meal) => logItems(meal.ingredients)}
+            onLog={(meal) => logItems([{ food: meal.dish.food, grams: meal.grams }])}
             onSwap={(slot, id) => setPins((p) => ({ ...p, [slot]: id }))}
             from={from}
             onFromChange={(next) => {
@@ -141,6 +150,10 @@ export function MealPlanner() {
             stock={stock}
             onScanned={scanned}
             onShowPantry={() => setTab("pantry")}
+            onShuffle={() => {
+              setPins({});
+              setShuffles((n) => n + 1);
+            }}
           />
           <section className="flex flex-col gap-3">
             <h2 className="font-medium">Vitamins & minerals</h2>
