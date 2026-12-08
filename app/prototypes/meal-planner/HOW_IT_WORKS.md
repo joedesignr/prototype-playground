@@ -100,6 +100,13 @@ All routes are behind the site password.
 - Response 200: `{ steps: { prepMinutes, cookMinutes, prep: string[], cook: string[], tips: string[] }, billing, providers }`.
 - Errors (`{ error, providers? }`): 400 bad body or unknown id; 401 no account (`reconnect: true`) or every key rejected; 402 out of credits; 429 free limits used up or rate limited; 502 model failed or returned unusable steps; 500 otherwise.
 
+`GET /api/meal-planner/recipe/<id>?g=<grams per serving>&s=<servings>`: the recipe page as JSON, for a future native app.
+
+- Same id, query and defaults as the page, built by the same `loadRecipe` in `recipe-details.ts`.
+- Response 200: `{ id, name, kinds, diet, url, portion: { grams, label }, servings, nutrientsPerServing, yieldGrams, batchServings, ingredients: [{ name, description, gramsPerServing, batchMeasure | null, batchGrams, basic }], steps: { endpoint, method, body }, citation }`. Steps aren't stored on the server; `steps` says how to request them.
+- 404 `{ error }` for an unknown id; 500 otherwise.
+- **Rule:** the recipe page and this endpoint must stay in step. Any new recipe field, section or recipe-style page gets the matching JSON in the same change (see "Native-app readiness" in AGENTS.md).
+
 `DELETE /api/meal-planner/connect?provider=<id>` forgets one account; without `provider` it forgets all. Returns `{ providers }`.
 
 `POST /api/meal-planner/pantry`
@@ -202,7 +209,7 @@ meal-planner/
 ├── recipe-share.tsx       share sheet or copy link
 ├── recipe-steps.ts        steps type, defensive parse, cache
 ├── share-link.ts          steps ⇄ #fragment (deflate-raw, base64url)
-├── recipe-details.ts      USDA batch recipe scaled to a portion (server only)
+├── recipe-details.ts      loadRecipe + recipeJson, shared by the page and the JSON route (server only)
 ├── recipe-details.json    FNDDS batch recipes: ingredients, measures, moisture change
 ├── ai-connect.tsx         accounts panel (connected list, OpenRouter sign-in, API keys)
 ├── ai-providers.ts        provider names, key links, free/paid flags, billing copy
@@ -228,6 +235,6 @@ meal-planner/
 └── HOW_IT_WORKS.md
 ```
 
-API: `app/api/meal-planner/pantry/route.ts` (scan), `recipe/route.ts` (cooking steps), `connect/route.ts` (account), `ai-account.ts` (encrypted cookie), `providers.ts` (models, provider calls, key checks, free-first order).
+API: `app/api/meal-planner/pantry/route.ts` (scan), `recipe/route.ts` (cooking steps), `recipe/[id]/route.ts` (recipe JSON), `connect/route.ts` (account), `ai-account.ts` (encrypted cookie), `providers.ts` (models, provider calls, key checks, free-first order).
 
 Local testing: `ANTHROPIC_BASE_URL`, `OPENROUTER_BASE_URL`, `GEMINI_BASE_URL`, `OPENAI_BASE_URL` and `XAI_BASE_URL` point the provider calls at a mock server.
