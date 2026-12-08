@@ -12,6 +12,9 @@ export const MODELS = {
   xai: "grok-4.7",
 } as const;
 
+/** Free vision models, newest first. 3.8 is often at capacity, so the scan moves on. */
+const GEMINI_MODELS = ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"] as const;
+
 const MAX_TOKENS = 2000;
 /** Longest wait we accept for a per-minute free quota to refill before moving on. */
 const MAX_RETRY_WAIT_MS = 10_000;
@@ -254,7 +257,8 @@ function geminiRequest(system: string, photos: Photo[], prompt: string, schema: 
       // No maxOutputTokens: that cap includes thinking tokens and can erase the answer.
       responseMimeType: "application/json",
       ...(schema ? { responseJsonSchema: SCAN_SCHEMA } : {}),
-      ...(thinking ? { thinkingConfig: { thinkingLevel: "MINIMAL" } } : {}),
+      // 3.8 Flash rejects MINIMAL. LOW is the shallowest level it accepts.
+      ...(thinking ? { thinkingConfig: { thinkingLevel: "LOW" } } : {}),
     },
   };
 }
@@ -286,12 +290,20 @@ type GoogleError = {
   error?: { status?: string; message?: string; details?: { "@type"?: string; retryDelay?: string; violations?: { quotaId?: string }[] }[] };
 };
 
-async function callGemini({ key, system, photos, prompt }: Call): Promise<Outcome> {
+function geminiBusy(status: number, raw: string): boolean {
+  return status === 503 || /high demand|overloaded|unavailable|try again later/i.test(raw);
+}
+
+/** One model's schema and thinking retries. "busy", "missing", and "limit" try the next model. */
+async function callGeminiModel(
+  model: string,
+  { key, system, photos, prompt }: Call,
+): Promise<Outcome | "busy" | "missing" | "limit"> {
   let schema = true;
   let thinking = true;
   let rateRetried = false;
   for (;;) {
-    const response = await fetch(`${base.gemini()}/models/${MODELS.gemini}:generateContent`, {
+    const response = await fetch(`${base.gemini()}/models/${model}:generateContent`, {
       method: "POST",
       headers: { "x-goog-api-key": key, "Content-Type": "application/json" },
       body: JSON.stringify(geminiRequest(system, photos, prompt, schema, thinking)),
@@ -310,6 +322,8 @@ async function callGemini({ key, system, photos, prompt }: Call): Promise<Outcom
     } catch {
       error = undefined;
     }
+    if (response.status === 404) return "missing";
+    if (geminiBusy(response.status, raw)) return "busy";
     // Drop the schema, then the thinking level, before giving up. JSON mode stays on.
     if (response.status === 400 && (schema || thinking) && !/API_KEY_INVALID|API key not valid/i.test(raw)) {
       if (schema) schema = false;
@@ -326,7 +340,7 @@ async function callGemini({ key, system, photos, prompt }: Call): Promise<Outcom
         await sleep(waitMs);
         continue;
       }
-      return { kind: "limit" };
+      return "limit";
     }
     if (response.status === 400 && /API_KEY_INVALID|API key not valid/i.test(raw)) {
       return { kind: "rejected", message: "Google rejected your Gemini API key." };
@@ -334,6 +348,27 @@ async function callGemini({ key, system, photos, prompt }: Call): Promise<Outcom
     if (response.status === 403) return { kind: "rejected", message: "Google rejected your Gemini API key." };
     return httpOutcome("gemini", response.status, raw);
   }
+}
+
+async function callGemini(call: Call): Promise<Outcome> {
+  let limited = false;
+  let busy = false;
+  for (const model of GEMINI_MODELS) {
+    const outcome = await callGeminiModel(model, call);
+    if (outcome === "busy") {
+      busy = true;
+      continue;
+    }
+    if (outcome === "missing") continue;
+    if (outcome === "limit") {
+      limited = true;
+      continue;
+    }
+    return outcome;
+  }
+  if (busy) return { kind: "failed", message: "Google Gemini is busy right now. Try again in a minute." };
+  if (limited) return { kind: "limit" };
+  return { kind: "failed", message: "Google Gemini couldn't scan that photo. Try again." };
 }
 
 /** A free (or nearly free) call that proves a pasted key works before we keep it. */
