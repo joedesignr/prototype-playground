@@ -37,7 +37,7 @@ type Outcome =
   | { kind: "rate"; message: string }
   | { kind: "failed"; message: string };
 
-type Call = { key: string; system: string; photos: Photo[]; prompt: string };
+type Call = { key: string; system: string; photos: Photo[]; prompt: string; schema: object };
 
 const NAME: Record<Provider, string> = {
   gemini: "Google Gemini",
@@ -218,7 +218,7 @@ function responseText(body: { output_text?: unknown; output?: { type?: string; c
  * JSON Schema for the Developer API field `responseJsonSchema`.
  * `foodId` is a string so the schema stays in the subset Gemini accepts; "" means no match.
  */
-const SCAN_SCHEMA = {
+export const SCAN_SCHEMA = {
   type: "object",
   additionalProperties: false,
   properties: {
@@ -244,7 +244,11 @@ type GeminiBody = {
   promptFeedback?: { blockReason?: string };
 };
 
-function geminiRequest(system: string, photos: Photo[], prompt: string, schema: boolean, thinking: boolean) {
+function geminiRequest(
+  { system, photos, prompt, schema: jsonSchema }: Omit<Call, "key">,
+  schema: boolean,
+  thinking: boolean,
+) {
   return {
     systemInstruction: { parts: [{ text: system }] },
     contents: [
@@ -256,7 +260,7 @@ function geminiRequest(system: string, photos: Photo[], prompt: string, schema: 
     generationConfig: {
       // No maxOutputTokens: that cap includes thinking tokens and can erase the answer.
       responseMimeType: "application/json",
-      ...(schema ? { responseJsonSchema: SCAN_SCHEMA } : {}),
+      ...(schema ? { responseJsonSchema: jsonSchema } : {}),
       // 3.8 Flash rejects MINIMAL. LOW is the shallowest level it accepts.
       ...(thinking ? { thinkingConfig: { thinkingLevel: "LOW" } } : {}),
     },
@@ -297,7 +301,7 @@ function geminiBusy(status: number, raw: string): boolean {
 /** One model's schema and thinking retries. "busy", "missing", and "limit" try the next model. */
 async function callGeminiModel(
   model: string,
-  { key, system, photos, prompt }: Call,
+  { key, ...request }: Call,
 ): Promise<Outcome | "busy" | "missing" | "limit"> {
   let schema = true;
   let thinking = true;
@@ -306,7 +310,7 @@ async function callGeminiModel(
     const response = await fetch(`${base.gemini()}/models/${model}:generateContent`, {
       method: "POST",
       headers: { "x-goog-api-key": key, "Content-Type": "application/json" },
-      body: JSON.stringify(geminiRequest(system, photos, prompt, schema, thinking)),
+      body: JSON.stringify(geminiRequest(request, schema, thinking)),
     });
     if (response.ok) {
       const outcome = geminiOutcome((await response.json().catch(() => null)) as GeminiBody | null);
@@ -407,13 +411,17 @@ export async function scanFreeFirst<T>(
   photos: Photo[],
   prompt: string,
   parse: (text: string) => T | undefined,
+  {
+    schema = SCAN_SCHEMA,
+    unreadable = "No food was recognized in that photo. Try a closer one.",
+  }: { schema?: object; unreadable?: string } = {},
 ): Promise<ScanRun<T>> {
   const keyOf = (p: Provider) => accounts.find((a) => a.provider === p)?.key;
   type Step = { provider: Provider; free: boolean; run: () => Promise<Outcome> };
   const steps: Step[] = [];
   const geminiKey = keyOf("gemini");
   const openRouterKey = keyOf("openrouter");
-  if (geminiKey) steps.push({ provider: "gemini", free: true, run: () => callGemini({ key: geminiKey, system, photos, prompt }) });
+  if (geminiKey) steps.push({ provider: "gemini", free: true, run: () => callGemini({ key: geminiKey, system, photos, prompt, schema }) });
   if (openRouterKey) {
     steps.push({
       provider: "openrouter",
@@ -421,12 +429,12 @@ export async function scanFreeFirst<T>(
       run: async () => {
         const remaining = await openRouterFreeRemaining(openRouterKey);
         if (remaining !== undefined && remaining <= 0) return { kind: "limit" };
-        return callOpenRouter({ key: openRouterKey, system, photos, prompt }, MODELS.openrouterFree, true);
+        return callOpenRouter({ key: openRouterKey, system, photos, prompt, schema }, MODELS.openrouterFree, true);
       },
     });
   }
   for (const { provider, key } of accounts) {
-    const call = { key, system, photos, prompt };
+    const call = { key, system, photos, prompt, schema };
     if (provider === "openrouter") steps.push({ provider, free: false, run: () => callOpenRouter(call, MODELS.openrouter, false) });
     if (provider === "anthropic") steps.push({ provider, free: false, run: () => callAnthropic(call) });
     if (provider === "openai" || provider === "xai") steps.push({ provider, free: false, run: () => callResponses(provider, call) });
@@ -446,7 +454,7 @@ export async function scanFreeFirst<T>(
       if (value !== undefined) {
         return { ok: true, value, billing: { provider: step.provider, free: step.free, fellBack: !step.free && freeTried }, rejected };
       }
-      last = { kind: "failed", message: "No food was recognized in that photo. Try a closer one." };
+      last = { kind: "failed", message: unreadable };
     } else {
       if (outcome.kind === "rejected") rejected.push(step.provider);
       last = outcome;
@@ -463,5 +471,5 @@ export async function scanFreeFirst<T>(
   if (last?.kind === "rate" || last?.kind === "limit") {
     return { ok: false, status: 429, error: last.kind === "rate" ? last.message : "Free limits are used up. Try again shortly.", rejected };
   }
-  return { ok: false, status: 502, error: last?.kind === "failed" ? last.message : "Couldn't read the photos. Try again.", rejected };
+  return { ok: false, status: 502, error: last?.kind === "failed" ? last.message : unreadable, rejected };
 }

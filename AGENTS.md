@@ -211,6 +211,13 @@ Every prototype has a `HOW_IT_WORKS.md`, kept current on every change, with thes
 - Parse JSON from model output defensively: extract the first `{…}` block, `try`/`catch` the parse, validate the shape.
 - Always wrap API routes in `try`/`catch` and return proper status codes (400 bad input, 401/403, 502 upstream model failure, 500 otherwise) with a JSON `{ error }` body.
 
+### Native-app readiness
+
+Some prototypes may become native apps (iOS), so the data behind their pages must also be reachable as JSON.
+
+- **Meal Planner recipes:** every recipe page (`/prototypes/meal-planner/recipe/<id>`) has a JSON twin at `GET /api/meal-planner/recipe/<id>` with the same query (`g`, `s`). Both are built from `loadRecipe` in `recipe-details.ts`. When you add a recipe field, section or a new recipe-style page, add it to `recipeJson` (or a new route under `app/api/meal-planner/`) **in the same change**, and document the shape in its `HOW_IT_WORKS.md`. Never compute recipe data only inside a React component.
+- In general, a page that shows server-side data reads it through one plain function, and a JSON route under `app/api/<slug>/` calls the same function. Keep links stable and ID-based so they can later work as universal links.
+
 ### Storage
 
 - Never touch `localStorage` directly. Use `lib/storage.ts` (`readStorage` / `writeStorage`, all wrapped in try/catch) or `usePersistentState(<slug>, name, initial, sanitize)`.
@@ -268,3 +275,5 @@ Add an entry whenever a mistake gets fixed: what happened, and the rule that pre
 - **A browser test read a saved setting as lost after reload.** `usePersistentState` renders the default first and loads storage in an effect, so the server-rendered control is visible before the saved value applies. Wait briefly (or for the expected state) after a reload before asserting persisted values. A single-select `ToggleGroup` renders `role="radiogroup"` with `radio` items, not `group`.
 - **Web pages can't write to Apple Reminders.** Copy the list (one item per line) and open `shortcuts://run-shortcut?name=<name>&input=clipboard`, with one-time steps for a shortcut that runs Get Clipboard → Split Text → Repeat with Each → Add New Reminder. Pasting multi-line text into a new reminder also makes one reminder per line, which needs no setup.
 - **A hand-written recipe list made suggestions repeat and left "only what I have" with almost nothing to suggest** (23 recipes in the meal planner). When a prototype suggests real-world items, build from a large free dataset (for meals: USDA FNDDS, public domain, about 1,900 usable dishes with gram-level ingredients) using a committed build script. Normalize the dataset's ingredients to the names users type, and treat kitchen basics as always on hand, so the user's own list is the limit.
+- **A card-wide link made Playwright's `click()` on text inside the card time out** ("subtree intercepts pointer events"). That's the stretched-link pattern working: the title's `<a>` has an `after:absolute after:inset-0` overlay, and buttons inside the card are lifted above it with `relative z-10`. In tests, tap the card body with `page.mouse.click(x, y)`, and check that every inner button still works.
+- **Shared links to private prototypes still hit the password gate.** To carry generated content (AI-written steps) to the person you share with, put it in the URL `#fragment` (compressed, base64url). The fragment never reaches the server or the gate's logs, and the page decodes it on load.

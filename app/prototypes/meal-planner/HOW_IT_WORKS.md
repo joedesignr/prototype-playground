@@ -2,7 +2,7 @@
 
 ## What It Does
 
-You type what you ate in plain text ("2 eggs, toast and a latte"). It works out calories, macros and nine vitamins/minerals, shows whether you're ahead of or behind pace for this time of day, and plans portioned real dishes (about 1,900 from the USDA's survey food database), snacks and supplements for the rest of the day that land closest to your targets. Optionally, photos of your fridge, freezer, pantry or a grocery receipt fill **Ingredients I have**, and a toggle plans either from any ingredients (closest to your goals) or only from what you have (no store run). Missing meal ingredients go on a **Shopping list** that can be sent to Apple Reminders.
+You type what you ate in plain text ("2 eggs, toast and a latte"). It works out calories, macros and nine vitamins/minerals, shows whether you're ahead of or behind pace for this time of day, and plans portioned real dishes (about 1,900 from the USDA's survey food database), snacks and supplements for the rest of the day that land closest to your targets. Optionally, photos of your fridge, freezer, pantry or a grocery receipt fill **Ingredients I have**, and a toggle plans either from any ingredients (closest to your goals) or only from what you have (no store run). Missing meal ingredients go on a **Shopping list** that can be sent to Apple Reminders. Each suggestion can be replaced by a nutritionally similar dish, and opens a recipe page (ingredients, method, nutrition) that can be shared by link.
 
 ## Architecture
 
@@ -25,6 +25,12 @@ You type what you ate in plain text ("2 eggs, toast and a latte"). It works out 
                     seeded pick among near-best dishes (seed = date + Shuffle count)
                                                │
                     projected = consumed + plan ──► suggestSupplements (< 70% DV)
+                    plan choices (Shuffle count, pins, Replace skips) ──► pp:meal-planner:plan-choices (today only)
+
+ card tap ──► /prototypes/meal-planner/recipe/<foodCode>?g=<grams>&s=<servings>
+              server: recipe-details.json (USDA batch recipe) scaled to the portion
+              "Write the cooking steps" ──► POST /api/meal-planner/recipe ──► scanFreeFirst (text only)
+              steps ──► pp:meal-planner:recipe-steps; Share ──► link with steps deflated in #steps=…
 
  connect: OpenRouter sign-in (PKCE) or a Gemini / OpenAI / Anthropic / xAI key
           ──► POST /api/meal-planner/connect ──► encrypted httpOnly cookie pp_meal_ai (user's own keys)
@@ -64,10 +70,16 @@ You type what you ate in plain text ("2 eggs, toast and a latte"). It works out 
 - **Shopping markers**: while Ingredients I have isn't empty, each meal ingredient not on hand gets a dashed cart button (add to or remove from the shopping list) and a box button (I have this, which removes it from the shopping list). Scanned ingredients show neither. The card header shows "N to buy" or "All on hand". Marking pins the slot's current meal so the card doesn't swap under your finger, and later slots re-plan. With markers, the portion sits under the name on phones so names aren't cut off.
 - **Shopping list**: items added from meal cards, or all at once with "Add N missing from today's meals". Names are grocery names, capitalized ("Cheddar cheese"). Check moves an item to Ingredients I have; X removes it. A scan that finds an item also takes it off the list, so scanning the receipt after shopping clears what was bought.
 - **Reminders**: browsers can't write to Reminders, so "Send N to Reminders" copies the unsent items (one per line) and opens `shortcuts://run-shortcut?name=Meal%20Planner%20Groceries&input=clipboard`. The first send shows the five-step recipe for that shortcut (Get Clipboard → Split Text by New Lines → Repeat with Each → Add New Reminder with Repeat Item to the user's list); "I made it. Send now" remembers that and sends. Sent items are labeled and not sent again; once all are sent the button becomes "Send all again". **Copy list** copies everything; pasting it into a new reminder makes one reminder per line, with no shortcut needed.
-- **Alternatives**: tapping one pins it to that slot (session only) and the later slots re-plan around it.
+- **Alternatives**: tapping one pins it to that slot and the later slots re-plan around it.
+- **Replace** (on each card): skips that card's dish for the rest of the day and picks, from the 80 dishes that best fit the remaining goals, the one whose portion is closest in calories (weighted 2×), protein, carbs and fat to the dish replaced, at whichever portion size matches best. A replacement must be distinct from the dish it replaces (not the same main groceries or first word). Other cards stay; later slots re-plan around it. Shuffle and switching modes clear replacements.
+- **Plan choices** (Shuffle count, tapped alternatives, replacements) are stored under `plan-choices` with today's date, so opening a recipe and coming back, or reloading, keeps the same plan. A new day starts fresh.
+- **Recipe page** (`recipe/[id]/page.tsx`, server-rendered; tap anywhere on a card that isn't a button; the title is a link stretched over the card): slot kinds, name, portion, kcal and macros per serving, diet badge, a Servings stepper (1–12), **Ingredients**, **Method**, **Nutrition per serving** (macros, fiber, and each tracked micronutrient with % Daily Value), and the USDA source. Unknown ids 404.
+  - **Ingredients** come from the FNDDS batch recipe itself (`recipe-details.json`, built with `recipes.json`): each top-level ingredient with a plain name, the full USDA description, grams in the batch, and the USDA's own household measure when it gave one ("1½ lb", "2 cups", "3 tbsp"). The batch's finished weight is its raw ingredient weight adjusted by FNDDS's moisture change while cooking; ingredient grams are scaled to the planned portion × servings. When the batch makes at least 1.5 servings, a toggle shows the original batch amounts. Kitchen basics are listed separately under "Cupboard basics".
+  - **Method**: FNDDS has no cooking instructions, so "Write the cooking steps" asks the user's own AI account (free first, same order as scans). Steps are kept per dish (last 40) and shown with prep and cook times, numbered Prep and Cook lists, and up to 2 tips. Without an account, the button opens the accounts panel.
+  - **Share**: opens the phone's share sheet (`navigator.share`), or copies the link where there is none ("Copied"). The link keeps the portion (`g`) and servings (`s`); written steps ride along in the `#steps=` fragment (JSON, deflate-raw, base64url, ~500 characters), so whoever opens it sees the same method without an AI account. The fragment never reaches the server. Recipients need the site password, like every private prototype page.
 - **Ate this**: logs the dish as one entry at the planned grams, with the dish's own USDA nutrients. Dish names are also in the text search, so typing "pad thai" or "chili with meat" logs the dish.
 - **Supplements**: after food, any micronutrient projected under 70% of its DV gets a common OTC dose (toggle in controls).
-- **Storage**: log entries `{ id, foodId, grams, at }` in `usePersistentState`, sanitized on load (unknown curated or catalog ids dropped). Catalog ids look like `fdc-172583`; dish ids look like `dish-58106230`. Only today's entries count; entries older than 7 days are pruned on the next log. Ingredients I have is `{ photos, items: [{ name, foodId | null, source: "scan" | "manual" }] }`, deduplicated by food ID (or grocery name when unmatched; marking an ingredient on hand adds a `manual` item named after the grocery), capped at 300; the old one-day `{ date, photos, found, have }` shape is converted on load. The shopping list is `[{ name, foodId | null, sent }]` under `shopping`, capped at 200, `reminders-ready` remembers the shortcut setup, and `suggest-from` is `"any"` or `"have"`. AI keys are never in page storage: the server keeps `[{ provider, key }]` (one per provider, in connect order) AES-GCM encrypted (key derived from `SITE_PASSWORD`) in an httpOnly, `SameSite=Strict` cookie scoped to `/api/meal-planner`, for 90 days. The PKCE verifier and state sit in `sessionStorage` only during the redirect to OpenRouter.
+- **Storage**: log entries `{ id, foodId, grams, at }` in `usePersistentState`, sanitized on load (unknown curated or catalog ids dropped). Catalog ids look like `fdc-172583`; dish ids look like `dish-58106230`. Only today's entries count; entries older than 7 days are pruned on the next log. Ingredients I have is `{ photos, items: [{ name, foodId | null, source: "scan" | "manual" }] }`, deduplicated by food ID (or grocery name when unmatched; marking an ingredient on hand adds a `manual` item named after the grocery), capped at 300; the old one-day `{ date, photos, found, have }` shape is converted on load. The shopping list is `[{ name, foodId | null, sent }]` under `shopping`, capped at 200, `reminders-ready` remembers the shortcut setup, and `suggest-from` is `"any"` or `"have"`. `plan-choices` is `{ date, shuffles, pins: { slot: dishId }, replaced: { slot: { skip: dishId[], like: Nutrients } } }` (ignored once the date passes), and `recipe-steps` is `{ dishId: { prepMinutes, cookMinutes, prep[], cook[], tips[] } }`, capped at 40. AI keys are never in page storage: the server keeps `[{ provider, key }]` (one per provider, in connect order) AES-GCM encrypted (key derived from `SITE_PASSWORD`) in an httpOnly, `SameSite=Strict` cookie scoped to `/api/meal-planner`, for 90 days. The PKCE verifier and state sit in `sessionStorage` only during the redirect to OpenRouter.
 - **Responsive**: single column; panel beside it on `lg:`, bottom sheet below. Icon-only buttons with 44px targets on mobile.
 - **Motion**: preview, log rows, suggestion cards and supplements open/close with `collapse`.
 
@@ -82,6 +94,19 @@ All routes are behind the site password.
 - Request: `{ provider: "openrouter", code, codeVerifier }` (exchanged at `openrouter.ai/api/v1/auth/keys`) or `{ provider: "gemini" | "anthropic" | "openai" | "xai", key }`. Adding a provider that is already connected replaces its key.
 - Response 200 `{ providers }` and sets the cookie. 400 malformed body, expired/cancelled OpenRouter code, or a key the provider rejected; 502 provider unreachable; 500 `SITE_PASSWORD` missing in production.
 
+`POST /api/meal-planner/recipe`
+
+- Request: `{ id: "<FNDDS food code>" }`. The server builds the prompt from its own copy of the dish, so no free text from the page reaches the model.
+- Response 200: `{ steps: { prepMinutes, cookMinutes, prep: string[], cook: string[], tips: string[] }, billing, providers }`.
+- Errors (`{ error, providers? }`): 400 bad body or unknown id; 401 no account (`reconnect: true`) or every key rejected; 402 out of credits; 429 free limits used up or rate limited; 502 model failed or returned unusable steps; 500 otherwise.
+
+`GET /api/meal-planner/recipe/<id>?g=<grams per serving>&s=<servings>`: the recipe page as JSON, for a future native app.
+
+- Same id, query and defaults as the page, built by the same `loadRecipe` in `recipe-details.ts`.
+- Response 200: `{ id, name, kinds, diet, url, portion: { grams, label }, servings, nutrientsPerServing, yieldGrams, batchServings, ingredients: [{ name, description, gramsPerServing, batchMeasure | null, batchGrams, basic }], steps: { endpoint, method, body }, citation }`. Steps aren't stored on the server; `steps` says how to request them.
+- 404 `{ error }` for an unknown id; 500 otherwise.
+- **Rule:** the recipe page and this endpoint must stay in step. Any new recipe field, section or recipe-style page gets the matching JSON in the same change (see "Native-app readiness" in AGENTS.md).
+
 `DELETE /api/meal-planner/connect?provider=<id>` forgets one account; without `provider` it forgets all. Returns `{ providers }`.
 
 `POST /api/meal-planner/pantry`
@@ -92,7 +117,7 @@ All routes are behind the site password.
 
 ## AI Usage
 
-Parsing and planning are deterministic. Only the kitchen-photo scan calls a model.
+Parsing and planning are deterministic. Only the kitchen-photo scan and the recipe page's cooking steps call a model.
 
 - **Models** (`MODELS` in `app/api/meal-planner/providers.ts`), picked for strong image understanding at a low per-scan price:
   - Gemini: `gemini-3.8-flash`, then `gemini-3.6-flash`, then `gemini-3.5-flash-lite` if the newer model is busy or over its free limit. All three are on the free tier and read images.
@@ -101,6 +126,7 @@ Parsing and planning are deterministic. Only the kitchen-photo scan calls a mode
   - OpenAI: `gpt-6.2-sol`, the same input price as Sonnet. xAI: `grok-4.7`, xAI's recommended general model, with image input.
 - **Calls**: Anthropic via `@anthropic-ai/sdk` `messages.create` (`max_tokens: 2000`). OpenRouter via `fetch` to `/chat/completions` with `image_url` data URLs (`max_tokens: 2000`). OpenAI and xAI via `fetch` to the Responses API (`/responses`) with a system message and `input_image` data URLs. Text is read from `output_text` or from message content, and a provider error message is shown when the call fails. Gemini via `fetch` to `models/<model>:generateContent` with `systemInstruction`, `inlineData` images, `responseMimeType: "application/json"`, `responseJsonSchema` for `{ items: [{ name, foodId }] }`, and `thinkingConfig.thinkingLevel: "LOW"` (`MINIMAL` is rejected by 3.8 Flash). `responseSchema` is not a Developer API field, and `maxOutputTokens` is left unset because that cap includes thinking tokens. Visible text is preferred over thought parts. If the schema or the thinking level is rejected or the answer is empty, the same photo is tried again with that constraint removed, still in JSON mode. A 503, a "high demand" error, a 404, or a used-up free limit moves the same photo to the next Gemini model. If the text is not the JSON list, food names in it are matched to the curated ids. All use default temperature and the user's key from the cookie.
 - **System prompt**: photos are a fridge, freezer, pantry or grocery receipt; be thorough (a full fridge often holds 30+ items; include condiments, drinks, spreads and labeled leftovers); list only what's visible or clearly labeled and never guess what's hidden; on a receipt, list each food line and expand abbreviations (ORG BNNA → bananas), skipping bags, tax, totals and non-food; map each item to the closest ID on the given list or an obvious substitute (chicken thighs → chicken, sourdough → toast), else an empty string, but still list it; one entry per item; reply with JSON only: `{"items":[{"name","foodId"}]}`.
+- **Cooking steps** (`app/api/meal-planner/recipe/route.ts`): the same `scanFreeFirst` order and models with no photos, a `responseJsonSchema` for the steps on Gemini, and `parseSteps` (whole text, else brace pairs; `try`/`catch`; lists trimmed to 12 steps of 400 characters, times clamped). System prompt: write home-cooking instructions for one dish from its exact USDA ingredient list; use only listed ingredients plus water; cook "already cooked" ingredients in prep; never repeat quantities (the page shows and scales them); prep vs cook lists with heat, °F and °C, times and doneness cues; assembly-only dishes get cookMinutes 0; at most 8 steps each, at most 2 tips; JSON only. User prompt: dish name, batch weight and rough servings, then each USDA ingredient description with its household measure or grams.
 - **User prompt**: the photos (base64 blocks, data URLs or inline data, per provider), then `Ingredient list (id: name):` with one line per curated food.
 - **Parsing** (`scan-output.ts`): parses the whole text first, otherwise tries brace pairs until one is `{ items }` or a bare array, `try`/`catch` parse, checks the shape. An unknown or empty ID falls back to matching the item's name against curated names and aliases (longest first); items with no match are kept with `foodId: null`. Prose with no JSON is matched the same way, unless it names more than 12 foods (a dump of the ingredient list).
 
@@ -127,13 +153,21 @@ MealPlannerPage (page.tsx)
         │   │   ├── ToggleGroup (Any ingredients / Only what I have)
         │   │   ├── KitchenScan
         │   │   │   └── AiConnect
-        │   │   └── SuggestionCard ×n (cart and box markers)
+        │   │   └── SuggestionCard ×n (link to recipe, Replace, Ate this, cart and box markers)
         │   ├── MicronutrientList
         │   └── FoodLog
         ├── Ingredients I have: PantryList
         │   └── KitchenScan
         └── Shopping list: ShoppingList
             └── RemindersSetup
+
+RecipePage (recipe/[id]/page.tsx, server)
+└── RecipeDetail
+    ├── RecipeShare
+    ├── RecipeIngredients (servings / USDA batch toggle)
+    ├── RecipeMethod
+    │   └── AiConnect
+    └── RecipeNutrition
 ```
 
 ## Error Handling
@@ -145,6 +179,8 @@ MealPlannerPage (page.tsx)
 - In `build-recipes.py`, a USDA ingredient with no grocery mapping falls back to the first part of its description ("Kale, raw" → kale), so nothing is dropped. Check new names after a rebuild.
 - Model output that isn't valid JSON or names unknown IDs is dropped (502 if nothing usable).
 - Over budget or past bedtime: no meals are planned and a one-line message explains why.
+- Recipe steps errors show in red under Method; the ingredients and nutrition still show. A shared link with a damaged `#steps=` fragment is ignored.
+- Share falls back to copying when the share sheet is missing or fails; if copying fails too, a red line says so.
 - "Only what I have" with nothing usable on hand: a message suggests scanning or switching to Any ingredients instead of an empty plan.
 
 ## File Structure
@@ -164,6 +200,17 @@ meal-planner/
 ├── shopping-list.tsx      Shopping list tab, send to Reminders, copy
 ├── reminders-setup.tsx    one-time Shortcuts recipe
 ├── shopping.ts            shopping list logic, shortcut URL
+├── plan-choices.ts        today's Shuffle count, pins and replacements (stored)
+├── recipe/[id]/page.tsx   recipe page route (server)
+├── recipe-detail.tsx      recipe page: header, servings, sections
+├── recipe-ingredients.tsx ingredient amounts, servings / USDA batch toggle
+├── recipe-method.tsx      AI-written steps, accounts panel
+├── recipe-nutrition.tsx   per-serving nutrients and % DV
+├── recipe-share.tsx       share sheet or copy link
+├── recipe-steps.ts        steps type, defensive parse, cache
+├── share-link.ts          steps ⇄ #fragment (deflate-raw, base64url)
+├── recipe-details.ts      loadRecipe + recipeJson, shared by the page and the JSON route (server only)
+├── recipe-details.json    FNDDS batch recipes: ingredients, measures, moisture change
 ├── ai-connect.tsx         accounts panel (connected list, OpenRouter sign-in, API keys)
 ├── ai-providers.ts        provider names, key links, free/paid flags, billing copy
 ├── use-ai-account.ts      connected providers, OpenRouter callback, connect/remove
@@ -178,7 +225,7 @@ meal-planner/
 ├── planner.ts             slot planning, cookable check, variety, supplements
 ├── recipes.json           ≈1,900 USDA FNDDS dishes with grocery ingredients
 ├── recipes.ts             typed dishes, groceries, families
-├── build-recipes.py       downloads FNDDS and rewrites recipes.json
+├── build-recipes.py       downloads FNDDS and rewrites recipes.json and recipe-details.json
 ├── grocery-match.ts       kitchen item names → groceries they cover
 ├── nutrition.ts           sums, targets, pace, formatting
 ├── foods.ts               curated foods: aliases and scan IDs
@@ -188,6 +235,6 @@ meal-planner/
 └── HOW_IT_WORKS.md
 ```
 
-API: `app/api/meal-planner/pantry/route.ts` (scan), `connect/route.ts` (account), `ai-account.ts` (encrypted cookie), `providers.ts` (models, provider calls, key checks, free-first order).
+API: `app/api/meal-planner/pantry/route.ts` (scan), `recipe/route.ts` (cooking steps), `recipe/[id]/route.ts` (recipe JSON), `connect/route.ts` (account), `ai-account.ts` (encrypted cookie), `providers.ts` (models, provider calls, key checks, free-first order).
 
 Local testing: `ANTHROPIC_BASE_URL`, `OPENROUTER_BASE_URL`, `GEMINI_BASE_URL`, `OPENAI_BASE_URL` and `XAI_BASE_URL` point the provider calls at a mock server.

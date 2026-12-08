@@ -65,9 +65,9 @@ export function billingOrder(connected: AiProvider[]): string {
   return `Free first (${free.join(", ")}), then billed to ${paid.join(", then ")}.`;
 }
 
-export function billingResult(billing: Billing): string {
+export function billingResult(billing: Billing, task: "scan" | "steps" = "scan"): string {
   const name = PROVIDERS[billing.provider].name;
-  if (billing.free) return `Scanned free with ${name}.`;
-  if (billing.fellBack) return `Free limits reached, so this scan was billed to ${name}.`;
+  if (billing.free) return `${task === "scan" ? "Scanned" : "Written"} free with ${name}.`;
+  if (billing.fellBack) return `Free limits reached, so ${task === "scan" ? "this scan was" : "these steps were"} billed to ${name}.`;
   return `Billed to ${name}.`;
 }

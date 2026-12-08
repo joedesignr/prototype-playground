@@ -1,6 +1,6 @@
 import { MICRO_KEYS, MICRO_TARGETS, SUPPLEMENTS } from "./data";
 import { add, foodNutrients } from "./nutrition";
-import { DISHES_BY_KIND } from "./recipes";
+import { DISH_BY_ID, DISHES_BY_KIND } from "./recipes";
 import type { Diet, Dish, MealKind, Nutrients, PlannedMeal, Slot, Supplement, Targets } from "./types";
 
 const ALL_SLOTS: (Slot & { end: number })[] = [
@@ -30,6 +30,8 @@ const REPEAT_PENALTY = 0.6;
  */
 const VARIETY_TOLERANCE = 0.25;
 const VARIETY_POOL = 15;
+/** Replace looks this far down the goal ranking for the dish closest in nutrients to the one replaced. */
+const REPLACE_POOL = 80;
 
 /** A missing grocery can be left out if it's at most this share of the dish, up to this total. */
 const MINOR_SHARE = 0.12;
@@ -145,8 +147,20 @@ function portions(dish: Dish, kind: MealKind): number[] {
   return grams.length > 0 ? [...new Set(grams)] : [Math.min(Math.max(dish.food.serving, MIN_GRAMS), max)];
 }
 
+/** How far a portion's calories and macros are from another meal's (0 = identical). */
+function unlike(dish: Dish, grams: number, like: Nutrients): number {
+  const n = perGram(dish);
+  let d = 2 * ((n.kcal * grams - like.kcal) / Math.max(like.kcal, 50)) ** 2;
+  for (const k of ["protein", "carbs", "fat"] as const) d += ((n[k] * grams - like[k]) / Math.max(like[k], 5)) ** 2;
+  return d;
+}
+
+/** A Replace tap: dishes already replaced in the slot, and the nutrients the new pick should resemble. */
+export type Replacement = { skip: string[]; like: Nutrients };
+
 export type PlanOptions = {
   pins?: Record<string, string>;
+  replaced?: Record<string, Replacement>;
   /** When set, only dishes that can be made from groceries this accepts. */
   onHand?: (grocery: string) => boolean;
   /** Changes which near-equal dishes win: the date, plus a counter for Shuffle. */
@@ -159,7 +173,7 @@ export function planDay(
   hour: number,
   sleep: number,
   diet: Diet,
-  { pins = {}, onHand, seed = "" }: PlanOptions = {},
+  { pins = {}, replaced = {}, onHand, seed = "" }: PlanOptions = {},
 ): PlannedMeal[] {
   let remaining = add(targets, consumed, -1);
   const slots = remainingSlots(hour, sleep, remaining.kcal);
@@ -172,8 +186,10 @@ export function planDay(
     // A late snack shouldn't try to eat the whole day's leftover budget.
     const fraction = Math.min(share, SLOT_MAX_KCAL[slot.kind] / Math.max(remaining.kcal, 1));
 
+    const replacement = replaced[slot.label];
+    const skip = new Set(replacement?.skip);
     const ranked = DISHES_BY_KIND[slot.kind].flatMap((dish) => {
-      if (DIET_RANK[dish.diet] > DIET_RANK[diet] || used.has(dish.id)) return [];
+      if (DIET_RANK[dish.diet] > DIET_RANK[diet] || used.has(dish.id) || skip.has(dish.id)) return [];
       const without = onHand ? cookable(dish, onHand) : [];
       if (without === null) return [];
       const extra =
@@ -190,6 +206,23 @@ export function planDay(
     const pinned = ranked.findIndex((r) => r.dish.id === pins[slot.label]);
     if (pinned >= 0) {
       ranked.unshift(...ranked.splice(pinned, 1));
+    } else if (replacement && ranked.length > 1) {
+      const last = DISH_BY_ID.get(replacement.skip[replacement.skip.length - 1]);
+      let chosen = ranked[0];
+      let closest = Infinity;
+      for (const r of ranked.slice(0, REPLACE_POOL)) {
+        if (last && !distinct(last, r.dish)) continue;
+        for (const grams of portions(r.dish, slot.kind)) {
+          const d = unlike(r.dish, grams, replacement.like);
+          if (d < closest) {
+            closest = d;
+            chosen = r;
+            chosen.grams = grams;
+          }
+        }
+      }
+      ranked.splice(ranked.indexOf(chosen), 1);
+      ranked.unshift(chosen);
     } else if (ranked.length > 1) {
       const pool: typeof ranked = [];
       for (const r of ranked) {
