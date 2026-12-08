@@ -1,5 +1,6 @@
 import { MICRO_KEYS, MICRO_TARGETS, SUPPLEMENTS } from "./data";
 import { FOOD_BY_ID } from "./foods";
+import { BUILT_PENALTY, DROPPED_PENALTY, kitchenMeals } from "./kitchen-meals";
 import { MEALS } from "./meals";
 import { add, sumItems, zero } from "./nutrition";
 import type { Diet, MealTemplate, Nutrients, PlannedMeal, Slot, Supplement, Targets } from "./types";
@@ -42,14 +43,31 @@ function ingredientsAt(meal: MealTemplate, scale: number) {
   }));
 }
 
-/**
- * Score cost per ingredient that isn't on hand. Larger than the typical gap between a good and a
- * great nutritional fit, so a meal you can cook now beats a slightly better one that needs a store run.
- */
-const MISSING_PENALTY = 1;
+/** Score added to a meal that's nearly the same as one already planned today. */
+const REPEAT_PENALTY = 0.3;
 
-export function missingCount(meal: MealTemplate, available: Set<string>): number {
-  return meal.ingredients.filter((i) => !available.has(i.foodId)).length;
+function extraCost(meal: MealTemplate): number {
+  return (meal.built ? BUILT_PENALTY : 0) + (meal.without?.length ?? 0) * DROPPED_PENALTY;
+}
+
+/** Alternatives shouldn't be near copies, e.g. the same plate with spinach instead of broccoli. */
+function distinct(a: MealTemplate, b: MealTemplate): boolean {
+  const ids = new Set(a.ingredients.map((i) => i.foodId));
+  const shared = b.ingredients.filter((i) => ids.has(i.foodId)).length;
+  return shared <= Math.floor(Math.min(a.ingredients.length, b.ingredients.length) / 2);
+}
+
+function pickAlternatives(pick: MealTemplate, rest: MealTemplate[], count: number): MealTemplate[] {
+  const chosen: MealTemplate[] = [];
+  for (const meal of rest) {
+    if (chosen.length === count) break;
+    if ([pick, ...chosen].every((other) => distinct(other, meal))) chosen.push(meal);
+  }
+  for (const meal of rest) {
+    if (chosen.length === count) break;
+    if (!chosen.includes(meal)) chosen.push(meal);
+  }
+  return chosen;
 }
 
 /** Lower is better: miss on the slot's calorie/macro share, minus micronutrient gaps it closes. */
@@ -75,7 +93,8 @@ export function planDay(
   sleep: number,
   diet: Diet,
   pins: Record<string, string> = {},
-  available?: Set<string>,
+  /** When set, only meals made from these food ids. */
+  onlyFrom?: Set<string>,
 ): PlannedMeal[] {
   let remaining = add(targets, consumed, -1);
   const slots = remainingSlots(hour, sleep, remaining.kcal);
@@ -86,14 +105,16 @@ export function planDay(
     const shareLeft = slots.slice(index).reduce((sum, s) => sum + s.share, 0);
     const fraction = slot.share / shareLeft;
 
-    const ranked = MEALS.filter((m) => m.kind === slot.kind && fitsDiet(m, diet) && !used.has(m.id))
+    const candidates = onlyFrom ? kitchenMeals(slot.kind, onlyFrom) : MEALS.filter((m) => m.kind === slot.kind);
+    const ranked = candidates
+      .filter((m) => fitsDiet(m, diet) && !used.has(m.id))
       .map((meal) => {
-        const shopping = available ? missingCount(meal, available) * MISSING_PENALTY : 0;
+        const extra = extraCost(meal) + (plan.some((p) => !distinct(p.template, meal)) ? REPEAT_PENALTY : 0);
         let best = { scale: 1, score: Infinity, nutrients: zero(), ingredients: ingredientsAt(meal, 1) };
         for (const scale of SCALES) {
           const ingredients = ingredientsAt(meal, scale);
           const nutrients = sumItems(ingredients);
-          const s = score(nutrients, remaining, fraction) + shopping;
+          const s = score(nutrients, remaining, fraction) + extra;
           if (s < best.score) best = { scale, score: s, nutrients, ingredients };
         }
         return { meal, ...best };
@@ -112,7 +133,11 @@ export function planDay(
       scale: pick.scale,
       ingredients: pick.ingredients,
       nutrients: pick.nutrients,
-      alternatives: ranked.slice(1, 3).map((r) => r.meal),
+      alternatives: pickAlternatives(
+        pick.meal,
+        ranked.slice(1).map((r) => r.meal),
+        2,
+      ),
     });
   });
 

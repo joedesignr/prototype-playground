@@ -2,7 +2,7 @@
 
 ## What It Does
 
-You type what you ate in plain text ("2 eggs, toast and a latte"). It works out calories, macros and nine vitamins/minerals, shows whether you're ahead of or behind pace for this time of day, and plans portioned real meals, snacks and supplements for the rest of the day that land closest to your targets. Optionally, photos of your fridge, freezer, pantry or a grocery receipt fill **Ingredients I have**, which steers the plan toward what you already have. Missing meal ingredients go on a **Shopping list** that can be sent to Apple Reminders.
+You type what you ate in plain text ("2 eggs, toast and a latte"). It works out calories, macros and nine vitamins/minerals, shows whether you're ahead of or behind pace for this time of day, and plans portioned real meals, snacks and supplements for the rest of the day that land closest to your targets. Optionally, photos of your fridge, freezer, pantry or a grocery receipt fill **Ingredients I have**, and a toggle plans either from any ingredients (closest to your goals) or only from what you have (no store run). Missing meal ingredients go on a **Shopping list** that can be sent to Apple Reminders.
 
 ## Architecture
 
@@ -18,8 +18,10 @@ You type what you ate in plain text ("2 eggs, toast and a latte"). It works out 
             sumLog(entries) ──► consumed ──────┼──► DailySummary (pace vs. clock)
                                                │──► MicronutrientList
                                                ▼
-        planner.ts: remainingSlots(now) ──► for each slot, every meal × portion scale
+        planner.ts: remainingSlots(now) ──► for each slot, every candidate × portion scale
                     scored against remaining budget ──► best + 2 alternatives
+                    candidates: "Any ingredients" = meals.ts recipes
+                                "Only what I have" = kitchen-meals.ts (trimmed recipes + plates from on-hand foods)
                                                │
                     projected = consumed + plan ──► suggestSupplements (< 70% DV)
 
@@ -33,7 +35,7 @@ You type what you ate in plain text ("2 eggs, toast and a latte"). It works out 
                    { items: [{ name, foodId }] } ──► Ingredients I have (pp:meal-planner:pantry, kept until removed)
                                       │ curated ids on hand
                                       ▼
-                   planner.ts: +1 score per ingredient not on hand ──► SuggestionCard markers
+                   "Only what I have" candidates; SuggestionCard markers in "Any ingredients"
                                       │ cart tap / "Add N missing"
                                       ▼
                    Shopping list (pp:meal-planner:shopping) ──► clipboard + shortcuts://run-shortcut
@@ -52,14 +54,18 @@ You type what you ate in plain text ("2 eggs, toast and a latte"). It works out 
 - **Free first** (`scanFreeFirst` in `providers.ts`): each scan tries free allowances before anything that costs money. (1) Gemini's free tier: on a 429 whose quota is per-minute with a retry delay of 10 s or less, it waits and retries once; a per-day quota (or a longer wait) counts as used up. (2) An OpenRouter free model, only if `GET /api/v1/key` reports `free_model_daily_requests.remaining > 0`; a 429 then means the 20-per-minute cap, which gets one short retry. (3) Paid accounts in the order they were connected (OpenRouter Claude, Anthropic, OpenAI, xAI); a paid account that fails (out of credits, rate limited, rejected key) falls through to the next. A free option that errors or returns unreadable output also falls through, since it can't serve the scan. Gemini is only free while the user's Google project has no billing; the panel says so. The line under the scan button shows the order ("Free first (Google Gemini), then billed to OpenAI.") and, after a scan, what happened ("Scanned free with Google Gemini." or "Free limits reached, so this scan was billed to OpenAI."). **Accounts** reopens the panel.
 - **Tabs**: Today (log, plan, nutrients), Ingredients I have, and Shopping list. Session only; the page opens on Today.
 - **Kitchen photos**: once connected, "Scan your fridge, pantry or a receipt" opens the camera or photo library (up to 4 photos per scan, on Today or Ingredients I have). A line under it explains that a grocery receipt catches every item and more photos find more. The file input accepts only JPEG, PNG and WebP, so current iOS converts a HEIC camera photo to JPEG before the page sees it. The browser downscales to a 1280px JPEG (resized while decoding, with an `<img>` fallback for HEIC) and the API returns every item it named, each with a curated food ID or `null`. Scans merge into Ingredients I have; "N ingredients from M photos" on Today opens that tab. Photos themselves are never stored.
-- **Ingredients I have**: every scanned item, including ones the planner can't cook with (sriracha, kombucha), alphabetically, plus anything marked on hand from a meal card ("Added by you"). Items stay across days until removed with X or Clear all. A note explains that only the curated foods change the plan.
-- **Shopping markers**: while Ingredients I have isn't empty, the planner adds a score penalty of 1 per ingredient not on hand (as much as missing the slot's calories and every macro by ~40%), so it prefers meals you can make unless a store run fits the targets much better. Higher penalties were tried and mostly traded accuracy for barely fewer shopping items. Each meal ingredient not on hand gets a dashed cart button (add to or remove from the shopping list) and a box button (I have this, which removes it from the shopping list). Scanned ingredients show neither. The card header shows "N to buy" or "All on hand". Marking pins the slot's current meal so the card doesn't swap under your finger, and later slots re-plan. With markers, the portion sits under the name on phones so names aren't cut off.
+- **Ingredients I have**: every scanned item, including ones the planner can't cook with (sriracha, kombucha), alphabetically, plus anything marked on hand from a meal card ("Added by you"). Items stay across days until removed with X or Clear all. A note explains that only the curated foods are used in meal suggestions.
+- **Build suggestions from** (toggle above the scan button, remembered as `suggest-from`; switching clears pinned alternatives):
+  - **Any ingredients** (default): the 23 recipes in `meals.ts`, scored only on fit to the remaining calories, macros and micronutrients. What's on hand doesn't change the ranking.
+  - **Only what I have** (`kitchen-meals.ts`): every ingredient comes from Ingredients I have. Candidates are (1) recipes you can make in full, (2) recipes with a missing minor ingredient left out (each missing one under 20% of the recipe's calories, or leafy greens, and at least half the recipe left), shown with "Without olive oil", and (3) plates built from on-hand foods: a protein + a base + produce for meals (breakfast may skip the protein), a fruit or veggie with a matching side, or a standalone item for snacks (`PARTS` gives each food its role, slots and base portion). Plates that just repeat an available recipe are skipped. Plates score +0.15 and each left-out ingredient +0.1, so a real recipe wins when the fit is close. If nothing can be made, a message suggests scanning or switching modes; if only some slots can be filled, a line says so.
+  - In both modes, a meal nearly the same as one already planned today scores +0.3, and alternatives skip near copies (more than half the ingredients shared) when others exist.
+- **Shopping markers**: while Ingredients I have isn't empty, each meal ingredient not on hand gets a dashed cart button (add to or remove from the shopping list) and a box button (I have this, which removes it from the shopping list). Scanned ingredients show neither. The card header shows "N to buy" or "All on hand". Marking pins the slot's current meal so the card doesn't swap under your finger, and later slots re-plan. With markers, the portion sits under the name on phones so names aren't cut off.
 - **Shopping list**: items added from meal cards, or all at once with "Add N missing from today's meals". Names drop the cooking note ("Sweet potato", not "Sweet potato (baked)"). Check moves an item to Ingredients I have; X removes it. A scan that finds an item also takes it off the list, so scanning the receipt after shopping clears what was bought.
 - **Reminders**: browsers can't write to Reminders, so "Send N to Reminders" copies the unsent items (one per line) and opens `shortcuts://run-shortcut?name=Meal%20Planner%20Groceries&input=clipboard`. The first send shows the five-step recipe for that shortcut (Get Clipboard → Split Text by New Lines → Repeat with Each → Add New Reminder with Repeat Item to the user's list); "I made it. Send now" remembers that and sends. Sent items are labeled and not sent again; once all are sent the button becomes "Send all again". **Copy list** copies everything; pasting it into a new reminder makes one reminder per line, with no shortcut needed.
 - **Alternatives**: tapping one pins it to that slot (session only) and the later slots re-plan around it.
 - **Ate this**: logs the suggestion's exact portions.
 - **Supplements**: after food, any micronutrient projected under 70% of its DV gets a common OTC dose (toggle in controls).
-- **Storage**: log entries `{ id, foodId, grams, at }` in `usePersistentState`, sanitized on load (unknown curated or catalog ids dropped). Catalog ids look like `fdc-172583`. Only today's entries count; entries older than 7 days are pruned on the next log. Ingredients I have is `{ photos, items: [{ name, foodId | null, source: "scan" | "manual" }] }`, deduplicated by food ID (or name when unmatched), capped at 300; the old one-day `{ date, photos, found, have }` shape is converted on load. The shopping list is `[{ name, foodId | null, sent }]` under `shopping`, capped at 200, and `reminders-ready` remembers the shortcut setup. AI keys are never in page storage: the server keeps `[{ provider, key }]` (one per provider, in connect order) AES-GCM encrypted (key derived from `SITE_PASSWORD`) in an httpOnly, `SameSite=Strict` cookie scoped to `/api/meal-planner`, for 90 days. The PKCE verifier and state sit in `sessionStorage` only during the redirect to OpenRouter.
+- **Storage**: log entries `{ id, foodId, grams, at }` in `usePersistentState`, sanitized on load (unknown curated or catalog ids dropped). Catalog ids look like `fdc-172583`. Only today's entries count; entries older than 7 days are pruned on the next log. Ingredients I have is `{ photos, items: [{ name, foodId | null, source: "scan" | "manual" }] }`, deduplicated by food ID (or name when unmatched), capped at 300; the old one-day `{ date, photos, found, have }` shape is converted on load. The shopping list is `[{ name, foodId | null, sent }]` under `shopping`, capped at 200, `reminders-ready` remembers the shortcut setup, and `suggest-from` is `"any"` or `"have"`. AI keys are never in page storage: the server keeps `[{ provider, key }]` (one per provider, in connect order) AES-GCM encrypted (key derived from `SITE_PASSWORD`) in an httpOnly, `SameSite=Strict` cookie scoped to `/api/meal-planner`, for 90 days. The PKCE verifier and state sit in `sessionStorage` only during the redirect to OpenRouter.
 - **Responsive**: single column; panel beside it on `lg:`, bottom sheet below. Icon-only buttons with 44px targets on mobile.
 - **Motion**: preview, log rows, suggestion cards and supplements open/close with `collapse`.
 
@@ -99,7 +105,7 @@ Parsing and planning are deterministic. Only the kitchen-photo scan calls a mode
 ## Key Dependencies
 
 - `components/control-panel`: goals and schedule, Reset, Randomize
-- shadcn/ui: `Input`, `Button`, `Badge`, `Progress`, `Spinner`, `Tabs`
+- shadcn/ui: `Input`, `Button`, `Badge`, `Progress`, `Spinner`, `Tabs`, `ToggleGroup`
 - Apple Shortcuts URL scheme (`shortcuts://run-shortcut`) and the Clipboard API for sending to Reminders
 - `@anthropic-ai/sdk` (server only): scans and key checks with a user's Anthropic key
 - Plain `fetch` (server only): OpenRouter OAuth PKCE, `/key` and `/chat/completions`; OpenAI and xAI Responses API; Gemini `generateContent`
@@ -116,6 +122,7 @@ MealPlannerPage (page.tsx)
         │   ├── MealInput
         │   ├── DailySummary
         │   ├── Suggestions
+        │   │   ├── ToggleGroup (Any ingredients / Only what I have)
         │   │   ├── KitchenScan
         │   │   │   └── AiConnect
         │   │   └── SuggestionCard ×n (cart and box markers)
@@ -135,6 +142,7 @@ MealPlannerPage (page.tsx)
 - Photo scan errors (no account, free limit used up with no paid account, rejected key, no credits, model failure, bad photos) show the server's message in red under the scan button; the plan keeps working without photos.
 - Model output that isn't valid JSON or names unknown IDs is dropped (502 if nothing usable).
 - Over budget or past bedtime: no meals are planned and a one-line message explains why.
+- "Only what I have" with nothing usable on hand: a message suggests scanning or switching to Any ingredients instead of an empty plan.
 
 ## File Structure
 
@@ -165,6 +173,7 @@ meal-planner/
 ├── catalog.json           trimmed Foundation + SR Legacy foods
 ├── build-catalog.py       re-downloads USDA archives and rewrites catalog.json
 ├── planner.ts             slot planning, supplements
+├── kitchen-meals.ts       "Only what I have" candidates: trimmed recipes, built plates
 ├── nutrition.ts           sums, targets, pace, formatting
 ├── foods.ts               curated foods used by meal suggestions
 ├── meals.ts               meal templates

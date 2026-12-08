@@ -50,7 +50,14 @@ export type MealTemplate = {
   name: string;
   kind: MealKind;
   ingredients: { foodId: string; grams: number }[];
+  /** Recipe ingredients left out because they aren't on hand. */
+  without?: string[];
+  /** Put together from what's on hand rather than a fixed recipe. */
+  built?: boolean;
 };
+
+/** "any": closest fit to today's goals. "have": only ingredients in Ingredients I have. */
+export type SuggestFrom = "any" | "have";
 
 export type Slot = { kind: MealKind; label: string; share: number };
 

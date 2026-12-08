@@ -24,11 +24,11 @@ import {
   toggleHave,
 } from "./pantry";
 import { PantryList } from "./pantry-list";
-import { planDay, suggestSupplements } from "./planner";
+import { planDay, remainingSlots, suggestSupplements } from "./planner";
 import { addShopping, missingFromPlan, onList, removeShopping, sanitizeShopping, toggleShopping, withoutOnHand } from "./shopping";
 import { ShoppingList } from "./shopping-list";
 import { Suggestions } from "./suggestions";
-import type { Diet, LogEntry, Pantry, ParsedItem, ScanItem, ShoppingItem } from "./types";
+import type { Diet, LogEntry, Pantry, ParsedItem, ScanItem, ShoppingItem, SuggestFrom } from "./types";
 
 function useNow(): Date | null {
   const [now, setNow] = useState<Date | null>(null);
@@ -42,6 +42,7 @@ function useNow(): Date | null {
 }
 
 const sanitizeFlag = (stored: unknown) => (typeof stored === "boolean" ? stored : undefined);
+const sanitizeFrom = (stored: unknown) => (stored === "any" || stored === "have" ? stored : undefined);
 
 export function MealPlanner() {
   const controls = useControls(SLUG, CONTROLS);
@@ -50,6 +51,7 @@ export function MealPlanner() {
   const [pantry, setPantry] = usePersistentState<Pantry>(SLUG, "pantry", EMPTY_PANTRY, sanitizePantry);
   const [shopping, setShopping] = usePersistentState<ShoppingItem[]>(SLUG, "shopping", [], sanitizeShopping);
   const [remindersReady, setRemindersReady] = usePersistentState(SLUG, "reminders-ready", false, sanitizeFlag);
+  const [from, setFrom] = usePersistentState<SuggestFrom>(SLUG, "suggest-from", "any", sanitizeFrom);
   const [pins, setPins] = useState<Record<string, string>>({});
   const [tab, setTab] = useState("today");
   const now = useNow();
@@ -60,11 +62,12 @@ export function MealPlanner() {
 
   const targets = useMemo(() => buildTargets(v.calories, v.protein, v.carbs), [v.calories, v.protein, v.carbs]);
   const consumed = useMemo(() => sumLog(entries), [entries]);
-  const available = useMemo(() => availableIds(pantry), [pantry]);
+  const onlyFrom = useMemo(() => (from === "have" ? (availableIds(pantry) ?? new Set<string>()) : undefined), [from, pantry]);
   const plan = useMemo(
-    () => planDay(targets, consumed, hour, v.sleep, v.diet as Diet, pins, available),
-    [targets, consumed, hour, v.sleep, v.diet, pins, available],
+    () => planDay(targets, consumed, hour, v.sleep, v.diet as Diet, pins, onlyFrom),
+    [targets, consumed, hour, v.sleep, v.diet, pins, onlyFrom],
   );
+  const slotsLeft = remainingSlots(hour, v.sleep, targets.kcal - consumed.kcal).length;
   const projected = useMemo(() => plan.reduce((acc, m) => add(acc, m.nutrients), add(zero(), consumed)), [plan, consumed]);
   const supplements = v.supplements ? suggestSupplements(projected) : [];
   const missing = missingFromPlan(plan, pantry).filter((item) => !onList(shopping, itemKey(item)));
@@ -128,6 +131,12 @@ export function MealPlanner() {
             targets={targets}
             onLog={(meal) => logItems(meal.ingredients)}
             onSwap={(slot, id) => setPins((p) => ({ ...p, [slot]: id }))}
+            from={from}
+            onFromChange={(next) => {
+              setPins({});
+              setFrom(next);
+            }}
+            slotsLeft={slotsLeft}
             pantry={pantry}
             stock={stock}
             onScanned={scanned}

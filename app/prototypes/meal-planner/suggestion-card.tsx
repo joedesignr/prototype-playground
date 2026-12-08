@@ -14,6 +14,8 @@ export type Stock = {
   onToggleShopping: (foodId: string) => void;
 };
 
+const joinWithAnd = (items: string[]) => new Intl.ListFormat("en", { type: "conjunction" }).format(items);
+
 type SuggestionCardProps = {
   meal: PlannedMeal;
   /** Present only when there is something in Ingredients I have. */
@@ -37,6 +39,9 @@ export function SuggestionCard({ meal, stock, onLog, onSwap }: SuggestionCardPro
           <p className="text-xs text-muted-foreground tabular-nums">
             {Math.round(n.kcal)} kcal · P {Math.round(n.protein)}g · C {Math.round(n.carbs)}g · F {Math.round(n.fat)}g
           </p>
+          {meal.template.without && (
+            <p className="text-xs text-muted-foreground">Without {joinWithAnd(meal.template.without)}</p>
+          )}
           {stock && (
             <p className="mt-1 flex items-center gap-1 text-xs">
               {toBuy > 0 ? (

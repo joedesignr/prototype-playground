@@ -2,10 +2,11 @@
 
 import { AnimatePresence, motion } from "motion/react";
 import { Badge } from "@/components/ui/badge";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { collapse } from "@/lib/motion";
 import { KitchenScan } from "./kitchen-scan";
 import { SuggestionCard, type Stock } from "./suggestion-card";
-import type { Nutrients, Pantry, PlannedMeal, ScanItem, Supplement, Targets } from "./types";
+import type { Nutrients, Pantry, PlannedMeal, ScanItem, SuggestFrom, Supplement, Targets } from "./types";
 
 type SuggestionsProps = {
   plan: PlannedMeal[];
@@ -14,6 +15,10 @@ type SuggestionsProps = {
   targets: Targets;
   onLog: (meal: PlannedMeal) => void;
   onSwap: (slotLabel: string, mealId: string) => void;
+  from: SuggestFrom;
+  onFromChange: (from: SuggestFrom) => void;
+  /** Meal slots still ahead today, to tell "nothing on hand" apart from "day is done". */
+  slotsLeft: number;
   pantry: Pantry;
   /** Shopping-list markers, or undefined when nothing is on hand yet. */
   stock?: Omit<Stock, "onToggleHave"> & { onToggleHave: (slotLabel: string, mealId: string, foodId: string) => void };
@@ -28,6 +33,9 @@ export function Suggestions({
   targets,
   onLog,
   onSwap,
+  from,
+  onFromChange,
+  slotsLeft,
   pantry,
   stock,
   onScanned,
@@ -48,6 +56,24 @@ export function Suggestions({
           {Math.round(projected.protein)}/{Math.round(targets.protein)}g
         </p>
       </div>
+      <ToggleGroup
+        type="single"
+        variant="outline"
+        spacing={0}
+        value={from}
+        onValueChange={(value) => {
+          if (value === "any" || value === "have") onFromChange(value);
+        }}
+        aria-label="Build suggestions from"
+        className="w-full"
+      >
+        <ToggleGroupItem value="any" className="h-11 flex-1 text-muted-foreground data-[state=on]:text-foreground sm:h-8">
+          Any ingredients
+        </ToggleGroupItem>
+        <ToggleGroupItem value="have" className="h-11 flex-1 text-muted-foreground data-[state=on]:text-foreground sm:h-8">
+          Only what I have
+        </ToggleGroupItem>
+      </ToggleGroup>
       <KitchenScan count={pantry.items.length} photos={pantry.photos} onScanned={onScanned} onShowList={onShowPantry} />
       <AnimatePresence initial={false}>
         {anyToBuy && (
@@ -60,9 +86,22 @@ export function Suggestions({
       </AnimatePresence>
       {plan.length === 0 && (
         <p className="rounded-xl border border-border bg-card p-4 text-sm text-muted-foreground">
-          {projected.kcal >= targets.kcal - 150 ? "Calorie budget reached for today." : "Past bedtime. Plan resumes tomorrow."}
+          {from === "have" && slotsLeft > 0
+            ? "Nothing on your list makes a meal yet. Scan your kitchen or a receipt, or switch to Any ingredients."
+            : projected.kcal >= targets.kcal - 150
+              ? "Calorie budget reached for today."
+              : "Past bedtime. Plan resumes tomorrow."}
         </p>
       )}
+      <AnimatePresence initial={false}>
+        {from === "have" && plan.length > 0 && plan.length < slotsLeft && (
+          <motion.div key="short" {...collapse}>
+            <p className="text-xs text-muted-foreground">
+              Not enough on hand for every meal today. Switch to Any ingredients to fill the rest.
+            </p>
+          </motion.div>
+        )}
+      </AnimatePresence>
       <AnimatePresence initial={false}>
         {plan.map((meal) => (
           <motion.div key={meal.slot.label} {...collapse}>
