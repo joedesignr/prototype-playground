@@ -17,6 +17,7 @@ type SuggestionsProps = {
   targets: Targets;
   onLog: (meal: PlannedMeal) => void;
   onSwap: (slotLabel: string, mealId: string) => void;
+  onReplace: (meal: PlannedMeal) => void;
   from: SuggestFrom;
   onFromChange: (from: SuggestFrom) => void;
   /** Meal slots still ahead today, to tell "nothing on hand" apart from "day is done". */
@@ -36,6 +37,7 @@ export function Suggestions({
   targets,
   onLog,
   onSwap,
+  onReplace,
   from,
   onFromChange,
   slotsLeft,
@@ -126,6 +128,7 @@ export function Suggestions({
               }
               onLog={() => onLog(meal)}
               onSwap={(id) => onSwap(meal.slot.label, id)}
+              onReplace={() => onReplace(meal)}
             />
           </motion.div>
         ))}

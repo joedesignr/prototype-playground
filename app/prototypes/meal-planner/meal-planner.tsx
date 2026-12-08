@@ -23,6 +23,7 @@ import {
   toggleHave,
 } from "./pantry";
 import { PantryList } from "./pantry-list";
+import { emptyChoices, replaceIn, sanitizeChoices, type PlanChoices } from "./plan-choices";
 import { planDay, remainingSlots, suggestSupplements } from "./planner";
 import {
   addShopping,
@@ -60,13 +61,17 @@ export function MealPlanner() {
   const [shopping, setShopping] = usePersistentState<ShoppingItem[]>(SLUG, "shopping", [], sanitizeShopping);
   const [remindersReady, setRemindersReady] = usePersistentState(SLUG, "reminders-ready", false, sanitizeFlag);
   const [from, setFrom] = usePersistentState<SuggestFrom>(SLUG, "suggest-from", "any", sanitizeFrom);
-  const [pins, setPins] = useState<Record<string, string>>({});
-  const [shuffles, setShuffles] = useState(0);
+  const [storedChoices, setChoices] = usePersistentState<PlanChoices>(SLUG, "plan-choices", emptyChoices(""), sanitizeChoices);
   const [tab, setTab] = useState("today");
   const now = useNow();
 
   const hour = now ? now.getHours() + now.getMinutes() / 60 : 12;
   const today = now ? localDateKey(now) : "";
+  const choices = storedChoices.date === today ? storedChoices : emptyChoices(today);
+  const { pins, replaced, shuffles } = choices;
+  const updateChoices = (change: (current: PlanChoices) => PlanChoices) =>
+    setChoices((stored) => change(stored.date === today ? stored : emptyChoices(today)));
+  const clearPins = () => updateChoices((c) => ({ ...c, pins: {} }));
   const entries = useMemo(() => log.filter((e) => localDateKey(new Date(e.at)) === today), [log, today]);
 
   const targets = useMemo(() => buildTargets(v.calories, v.protein, v.carbs), [v.calories, v.protein, v.carbs]);
@@ -77,10 +82,11 @@ export function MealPlanner() {
     () =>
       planDay(targets, consumed, hour, v.sleep, v.diet as Diet, {
         pins,
+        replaced,
         onHand: from === "have" ? onHand : undefined,
         seed,
       }),
-    [targets, consumed, hour, v.sleep, v.diet, pins, from, onHand, seed],
+    [targets, consumed, hour, v.sleep, v.diet, pins, replaced, from, onHand, seed],
   );
   const slotsLeft = remainingSlots(hour, v.sleep, targets.kcal - consumed.kcal).length;
   const projected = useMemo(() => plan.reduce((acc, m) => add(acc, m.nutrients), add(zero(), consumed)), [plan, consumed]);
@@ -97,7 +103,7 @@ export function MealPlanner() {
 
   function scanned(photos: number, items: ScanItem[]) {
     const next = addScan(pantry, photos, items);
-    setPins({});
+    clearPins();
     setPantry(next);
     setShopping((list) => withoutOnHand(list, next));
   }
@@ -110,7 +116,7 @@ export function MealPlanner() {
           listed: (grocery: string) => isListed(shopping, grocery),
           onToggleHave: (slot: string, dishId: string, grocery: string) => {
             // Keep this dish in its slot so marking an ingredient doesn't swap the card out from under the tap.
-            setPins((p) => ({ ...p, [slot]: dishId }));
+            updateChoices((c) => ({ ...c, pins: { ...c.pins, [slot]: dishId } }));
             if (!isMarked(pantry, grocery)) setShopping((list) => removeShopping(list, itemKey({ name: grocery, foodId: null })));
             setPantry((current) => toggleHave(current, grocery));
           },
@@ -139,10 +145,11 @@ export function MealPlanner() {
             projected={projected}
             targets={targets}
             onLog={(meal) => logItems([{ food: meal.dish.food, grams: meal.grams }])}
-            onSwap={(slot, id) => setPins((p) => ({ ...p, [slot]: id }))}
+            onSwap={(slot, id) => updateChoices((c) => ({ ...c, pins: { ...c.pins, [slot]: id } }))}
+            onReplace={(meal) => updateChoices((c) => replaceIn(c, meal.slot.label, meal.dish.id, meal.nutrients))}
             from={from}
             onFromChange={(next) => {
-              setPins({});
+              updateChoices((c) => ({ ...c, pins: {}, replaced: {} }));
               setFrom(next);
             }}
             slotsLeft={slotsLeft}
@@ -150,10 +157,7 @@ export function MealPlanner() {
             stock={stock}
             onScanned={scanned}
             onShowPantry={() => setTab("pantry")}
-            onShuffle={() => {
-              setPins({});
-              setShuffles((n) => n + 1);
-            }}
+            onShuffle={() => updateChoices((c) => ({ ...emptyChoices(c.date), shuffles: c.shuffles + 1 }))}
           />
           <section className="flex flex-col gap-3">
             <h2 className="font-medium">Vitamins & minerals</h2>
@@ -172,11 +176,11 @@ export function MealPlanner() {
             pantry={pantry}
             onScanned={scanned}
             onRemove={(key) => {
-              setPins({});
+              clearPins();
               setPantry((current) => removeItem(current, key));
             }}
             onClear={() => {
-              setPins({});
+              clearPins();
               setPantry(EMPTY_PANTRY);
             }}
           />
@@ -190,7 +194,7 @@ export function MealPlanner() {
             onAdd={(items) => setShopping((list) => addShopping(list, items))}
             onRemove={(key) => setShopping((list) => removeShopping(list, key))}
             onGot={(item) => {
-              setPins({});
+              clearPins();
               setPantry((current) => addItem(current, item));
               setShopping((list) => removeShopping(list, itemKey(item)));
             }}
