@@ -45,38 +45,60 @@ export type ParseResult = { items: ParsedItem[]; unknown: string[] };
 
 export type MealKind = "breakfast" | "lunch" | "dinner" | "snack";
 
-export type MealTemplate = {
+/** A grocery in a dish and its share of the dish's ingredient weight. Basics are salt, oil, flour… */
+export type DishIngredient = { name: string; share: number; basic: boolean };
+
+/** A USDA FNDDS dish. `food` carries its cooked nutrients per 100 g and household portion. */
+export type Dish = {
   id: string;
   name: string;
-  kind: MealKind;
-  ingredients: { foodId: string; grams: number }[];
+  kinds: MealKind[];
+  diet: Diet;
+  food: Food;
+  ingredients: DishIngredient[];
 };
+
+/** "any": closest fit to today's goals. "have": only ingredients in Ingredients I have. */
+export type SuggestFrom = "any" | "have";
 
 export type Slot = { kind: MealKind; label: string; share: number };
 
 export type PlannedMeal = {
   slot: Slot;
-  template: MealTemplate;
-  scale: number;
-  ingredients: { food: Food; grams: number }[];
+  dish: Dish;
+  grams: number;
+  /** Non-basic groceries with approximate grams in this portion. */
+  ingredients: { name: string; grams: number }[];
+  /** Basics the dish also uses (assumed on hand). */
+  basics: string[];
+  /** Groceries left out because they aren't on hand ("Only what I have"). */
+  without: string[];
   nutrients: Nutrients;
-  alternatives: MealTemplate[];
+  alternatives: Dish[];
 };
 
 export type Supplement = { name: string; dose: string; covers: MicroKey };
 
-/** What today's kitchen photos showed, plus ingredients the user says they have anyway. */
-export type Pantry = {
-  /** Local date key the photos were taken; other days are ignored. */
-  date: string;
-  photos: number;
-  /** Curated food ids seen in the photos. */
-  found: string[];
-  /** Curated food ids the user marked as on hand but not pictured. */
-  have: string[];
+/** One ingredient on hand. Matched to recipe groceries by name; `foodId` is the scan's curated match. */
+export type PantryItem = {
+  name: string;
+  foodId: string | null;
+  /** "scan" came from a photo or receipt; "manual" was marked on hand by the user. */
+  source: "scan" | "manual";
 };
 
-export type ScanResult = { foodIds: string[]; seen: string[]; billing?: Billing };
+/** Ingredients I have. Kept across days until the user removes them. */
+export type Pantry = { photos: number; items: PantryItem[] };
+
+export type ShoppingItem = {
+  name: string;
+  foodId: string | null;
+  /** Already sent to Reminders, so it isn't sent twice. */
+  sent: boolean;
+};
+
+export type ScanItem = { name: string; foodId: string | null };
+export type ScanResult = { foodIds: string[]; seen: string[]; items: ScanItem[]; billing?: Billing };
 
 export type Targets = Nutrients;
 export type AiProvider = "gemini" | "openrouter" | "anthropic" | "openai" | "xai";

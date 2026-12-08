@@ -2,7 +2,7 @@
 
 ## What It Does
 
-You type what you ate in plain text ("2 eggs, toast and a latte"). It works out calories, macros and nine vitamins/minerals, shows whether you're ahead of or behind pace for this time of day, and plans portioned real meals, snacks and supplements for the rest of the day that land closest to your targets. Optionally, photos of your fridge, freezer or pantry steer the plan toward what you already have, and anything missing is marked as a shopping trip.
+You type what you ate in plain text ("2 eggs, toast and a latte"). It works out calories, macros and nine vitamins/minerals, shows whether you're ahead of or behind pace for this time of day, and plans portioned real dishes (about 1,900 from the USDA's survey food database), snacks and supplements for the rest of the day that land closest to your targets. Optionally, photos of your fridge, freezer, pantry or a grocery receipt fill **Ingredients I have**, and a toggle plans either from any ingredients (closest to your goals) or only from what you have (no store run). Missing meal ingredients go on a **Shopping list** that can be sent to Apple Reminders.
 
 ## Architecture
 
@@ -18,8 +18,11 @@ You type what you ate in plain text ("2 eggs, toast and a latte"). It works out 
             sumLog(entries) ──► consumed ──────┼──► DailySummary (pace vs. clock)
                                                │──► MicronutrientList
                                                ▼
-        planner.ts: remainingSlots(now) ──► for each slot, every meal × portion scale
+        planner.ts: remainingSlots(now) ──► for each slot, every candidate × portion scale
                     scored against remaining budget ──► best + 2 alternatives
+                    candidates: recipes.json (≈1,900 USDA FNDDS dishes, each broken into grocery ingredients)
+                                "Only what I have" keeps dishes cookable from on-hand groceries (grocery-match.ts)
+                    seeded pick among near-best dishes (seed = date + Shuffle count)
                                                │
                     projected = consumed + plan ──► suggestSupplements (< 70% DV)
 
@@ -30,27 +33,41 @@ You type what you ate in plain text ("2 eggs, toast and a latte"). It works out 
                                                           │ scanFreeFirst: Gemini free tier → OpenRouter
                                                           │ free model → paid accounts in connect order
                                                           ▼
-                   { foodIds } ──► pantry (localStorage pp:meal-planner:pantry, today only)
-                                      │ found ∪ marked "have"
+                   { items: [{ name, foodId }] } ──► Ingredients I have (pp:meal-planner:pantry, kept until removed)
+                                      │ item names → grocery matcher
                                       ▼
-                   planner.ts: +1 score per ingredient not on hand ──► SuggestionCard markers
+                   "Only what I have" candidates; SuggestionCard markers in "Any ingredients"
+                                      │ cart tap / "Add N missing"
+                                      ▼
+                   Shopping list (pp:meal-planner:shopping) ──► clipboard + shortcuts://run-shortcut
+                                      │                          ──► user's shortcut ──► Reminders
+                                      └── a later scan or "Got it" moves items back to Ingredients I have
 ```
 
 ## Frontend
 
 - **Input**: comma/"and"/"with"-separated items. Quantity may be a number, fraction or word ("a", "half"), with optional unit (`g`, `oz`, `cup`, `tbsp`, `tsp`, `slice`, …). Grams/oz are used directly, tbsp = 15 g, tsp = 5 g, any other unit or none = that many default servings. Each piece is matched to the curated list by longest alias when that alias covers every word ("chicken breast", "sweet potato"). Otherwise it searches the USDA catalog ("lamb chop", "almond milk"). A live preview shows the match and grams; pieces that match neither are struck through and ignored.
-- **Food data**: 48 curated foods in `foods.ts` still drive meal suggestions, with approximate per-100 g values. Anything else comes from `catalog.json`: 8,104 foods trimmed from USDA FoodData Central Foundation Foods (October 2026, 407 foods) and SR Legacy (April 2018). Branded products are not included. Each row keeps a short name, the full description (used for search), one household portion, and the nutrients this app tracks. Foundation wins when the same description is in both sets. `build-catalog.py` re-downloads the archives and rewrites the file; the raw archives are not committed. Citation: U.S. Department of Agriculture, Agricultural Research Service. FoodData Central. fdc.nal.usda.gov.
-- **Targets**: calories and protein/carb % from the control panel; fat takes the rest (min 10%). Micronutrient targets are FDA Daily Values (`data.ts`).
+- **Food data**: 48 curated foods in `foods.ts` give common foods short aliases and serve as the scan's ID list. Anything else comes from `catalog.json`: 8,104 foods trimmed from USDA FoodData Central Foundation Foods (October 2026, 407 foods) and SR Legacy (April 2018). Branded products are not included. Each row keeps a short name, the full description (used for search), one household portion, and the nutrients this app tracks. Foundation wins when the same description is in both sets. `build-catalog.py` re-downloads the archives and rewrites the file; the raw archives are not committed. Citation: U.S. Department of Agriculture, Agricultural Research Service. FoodData Central. fdc.nal.usda.gov.
+- **Dish database** (`recipes.json`, built by `build-recipes.py`): the USDA Food and Nutrient Database for Dietary Studies (FNDDS 2021–2023) lists the foods Americans report eating, each with its ingredient recipe in grams and full nutrients. The script keeps about 1,900 of them (mixed dishes, sandwiches, burritos, soups, salads, egg dishes, cereals, yogurts, fruit, nuts and other snacks) and drops baby foods, candy, school and fast-food items, vague "not specified" entries, organ meats, near-duplicate variants ("made with oil / butter / margarine" keeps one), and anything under a minimum calorie size or density for its slot. Each dish keeps its slots (from its WWEIA food category), diet (vegan / vegetarian / any, from its ingredients), a household portion close to a normal serving, per-100 g nutrients, and its ingredients as grocery names with their weight share. Nested FNDDS ingredients are expanded. USDA ingredient descriptions become plain grocery names ("Cheese, cheddar" → cheddar cheese, six oil types → oil); about 380 groceries in all. Kitchen basics (oil, salt, spices, butter, sugar, flour, cornstarch, baking powder, vinegar) are assumed on hand: they show as "Plus …" under a card and never go on the shopping list. When a dish lists several cuts or types of one thing as alternatives (chicken breast, thigh, drumstick), they merge into a family ("chicken") that any member satisfies. Names are shortened ("Chicken or turkey" → "Chicken"). Public domain. Citation: U.S. Department of Agriculture, Agricultural Research Service. FoodData Central. Food and Nutrient Database for Dietary Studies (FNDDS) 2021-2023, October 2024. fdc.nal.usda.gov.
+- **Grocery matching** (`grocery-match.ts`): an item in Ingredients I have counts for a grocery when its words (lowercase, singular, accents removed, a few synonyms like spaghetti → pasta, scallion → green onion) contain the grocery's name. When an item contains two known names, only the longer counts, so "Peanut butter" never counts as butter, while "Chicken thighs" counts as chicken thighs and the chicken family. An item that names no grocery but is contained in one counts too ("Cheddar" → cheddar cheese).- **Targets**: calories and protein/carb % from the control panel; fat takes the rest (min 10%). Micronutrient targets are FDA Daily Values (`data.ts`).
 - **Pace**: fraction of the waking day elapsed (wake → bedtime) × calorie target is the expected intake now. More than 10% of the target off counts as ahead/behind. A tick on the calorie bar marks that expected point. The clock updates every minute.
-- **Planner** (`planner.ts`): slots still ahead (breakfast before 10:30, lunch before 14:30, afternoon snack before 17:00, dinner before 21:00, evening snack before bedtime), each with a calorie share. Slots are dropped (smallest first) if fewer than 150 kcal each would remain. For each slot in order, every meal template that fits the diet is tried at 0.5–2.5× portion; the score is the squared miss on the slot's share of remaining calories (weighted 3×) and protein/carbs/fat, minus a bonus for closing micronutrient gaps. The best is planned and subtracted from the budget before the next slot. Ingredient grams round to 5 g and show a household measure.
+- **Planner** (`planner.ts`): slots still ahead (breakfast before 10:30, lunch before 14:30, afternoon snack before 17:00, dinner before 21:00, evening snack before bedtime), each with a calorie share. Slots are dropped (smallest first) if fewer than 150 kcal each would remain. For each slot in order, every dish of that kind that fits the diet is tried at 0.5–2.5× its household portion (capped at 450 / 550 / 600 / 250 g for breakfast / lunch / dinner / snack); the score is the squared miss on the slot's share of remaining calories (weighted 3×) and protein/carbs/fat, minus a bonus for closing micronutrient gaps. A slot never aims above 800 / 1,000 / 1,200 / 350 kcal, so a late snack doesn't try to eat the whole day's leftover budget. Per-gram values are cached, so a plan takes about 10–40 ms. **Variety**: instead of always the single best dish, the planner picks, by a seed of today's date plus the Shuffle count, among up to 15 distinct dishes scoring within 0.25 of the best, so suggestions change every day while still fitting the goals. A dish similar to one already planned today (same main grocery or same first word) scores +0.6. The plan is subtracted from the budget before the next slot. Ingredient grams round to 5 g. **Shuffle** (next to the toggle) re-rolls the day and clears pinned alternatives.
 - **Who pays**: every scan runs on the visitor's own AI accounts, never the site owner's. The first tap on "Plan from photos of your fridge or pantry" opens an accounts panel. **Sign in with OpenRouter** uses OpenRouter's OAuth PKCE flow: it redirects to openrouter.ai, the user approves, and OpenRouter creates a key on their account. **Or add an API key** offers Google Gemini (marked free), OpenAI, Anthropic and xAI; the server checks each pasted key with a free models-list call before keeping it. Several accounts can be connected at once; each shows a free / free-then-paid / paid badge and a Remove button. Subscriptions (ChatGPT Plus, Claude Pro, Gemini, SuperGrok, Cursor) can't be used by a hosted site: Anthropic and Google forbid it, xAI only allows named partner apps, OpenAI's "Sign in with ChatGPT" plan usage is for open-source and locally run apps (hosted apps need OpenAI's approval and the redirect must be `127.0.0.1`), and Cursor has no billing hand-off.
 - **Free first** (`scanFreeFirst` in `providers.ts`): each scan tries free allowances before anything that costs money. (1) Gemini's free tier: on a 429 whose quota is per-minute with a retry delay of 10 s or less, it waits and retries once; a per-day quota (or a longer wait) counts as used up. (2) An OpenRouter free model, only if `GET /api/v1/key` reports `free_model_daily_requests.remaining > 0`; a 429 then means the 20-per-minute cap, which gets one short retry. (3) Paid accounts in the order they were connected (OpenRouter Claude, Anthropic, OpenAI, xAI); a paid account that fails (out of credits, rate limited, rejected key) falls through to the next. A free option that errors or returns unreadable output also falls through, since it can't serve the scan. Gemini is only free while the user's Google project has no billing; the panel says so. The line under the scan button shows the order ("Free first (Google Gemini), then billed to OpenAI.") and, after a scan, what happened ("Scanned free with Google Gemini." or "Free limits reached, so this scan was billed to OpenAI."). **Accounts** reopens the panel.
-- **Kitchen photos**: once connected, "Plan from photos of your fridge or pantry" opens the camera or photo library (up to 4 photos per scan). The file input accepts only JPEG, PNG and WebP, so current iOS converts a HEIC camera photo to JPEG before the page sees it. The browser downscales to a 1280px JPEG (resized while decoding, with an `<img>` fallback for HEIC) and the API returns the curated food IDs it saw. Scans from the same day merge; "Add photo" adds more, X stops using them. Photos themselves are never stored.
-- **Shopping markers**: while today's photos exist, the planner adds a score penalty of 1 per ingredient not on hand (as much as missing the slot's calories and every macro by ~40%), so it prefers meals you can make unless a store run fits the targets much better. Higher penalties were tried and mostly traded accuracy for barely fewer shopping items. Every ingredient not found in a photo gets a dashed cart button, and the card header shows "N to buy" or "All on hand". Tapping the cart marks the ingredient as on hand (it wasn't pictured); tapping again undoes it. Marking pins the slot's current meal so the card doesn't swap under your finger, and later slots re-plan.
+- **Tabs**: Today (log, plan, nutrients), Ingredients I have, and Shopping list. Session only; the page opens on Today.
+- **Kitchen photos**: once connected, "Scan your fridge, pantry or a receipt" opens the camera or photo library (up to 4 photos per scan, on Today or Ingredients I have). A line under it explains that a grocery receipt catches every item and more photos find more. The file input accepts only JPEG, PNG and WebP, so current iOS converts a HEIC camera photo to JPEG before the page sees it. The browser downscales to a 1280px JPEG (resized while decoding, with an `<img>` fallback for HEIC) and the API returns every item it named, each with a curated food ID or `null`. Scans merge into Ingredients I have; "N ingredients from M photos" on Today opens that tab. Photos themselves are never stored.
+- **Ingredients I have**: every scanned item, including ones the planner can't cook with (sriracha, kombucha), alphabetically, plus anything marked on hand from a meal card ("Added by you"). Items stay across days until removed with X or Clear all. An item that doesn't match any dish ingredient is labeled "Not in any recipe".
+- **Build suggestions from** (toggle above the scan button, remembered as `suggest-from`; switching clears pinned alternatives):
+  - **Any ingredients** (default): every dish, scored only on fit to the remaining calories, macros and micronutrients. What's on hand doesn't change the ranking.
+  - **Only what I have** (`cookable` in `planner.ts`): a dish counts when its main ingredient (largest share) is on hand and the missing ones are minor: each under 12% of the dish's weight, together under 20%, at most two. Those are shown as "Without …" and score +0.1 each. Basics are always on hand. The ingredient list is the real limit: the more you scan, the more dishes qualify. If nothing can be made, a message suggests scanning or switching modes; if only some slots can be filled, a line says so. Left-out ingredients don't reduce the dish's listed nutrients.
+  - In both modes, a meal nearly the same as one already planned today scores +0.3, and alternatives are other distinct dishes from the top of the ranking.
+- **Shopping markers**: while Ingredients I have isn't empty, each meal ingredient not on hand gets a dashed cart button (add to or remove from the shopping list) and a box button (I have this, which removes it from the shopping list). Scanned ingredients show neither. The card header shows "N to buy" or "All on hand". Marking pins the slot's current meal so the card doesn't swap under your finger, and later slots re-plan. With markers, the portion sits under the name on phones so names aren't cut off.
+- **Shopping list**: items added from meal cards, or all at once with "Add N missing from today's meals". Names are grocery names, capitalized ("Cheddar cheese"). Check moves an item to Ingredients I have; X removes it. A scan that finds an item also takes it off the list, so scanning the receipt after shopping clears what was bought.
+- **Reminders**: browsers can't write to Reminders, so "Send N to Reminders" copies the unsent items (one per line) and opens `shortcuts://run-shortcut?name=Meal%20Planner%20Groceries&input=clipboard`. The first send shows the five-step recipe for that shortcut (Get Clipboard → Split Text by New Lines → Repeat with Each → Add New Reminder with Repeat Item to the user's list); "I made it. Send now" remembers that and sends. Sent items are labeled and not sent again; once all are sent the button becomes "Send all again". **Copy list** copies everything; pasting it into a new reminder makes one reminder per line, with no shortcut needed.
 - **Alternatives**: tapping one pins it to that slot (session only) and the later slots re-plan around it.
-- **Ate this**: logs the suggestion's exact portions.
+- **Ate this**: logs the dish as one entry at the planned grams, with the dish's own USDA nutrients. Dish names are also in the text search, so typing "pad thai" or "chili with meat" logs the dish.
 - **Supplements**: after food, any micronutrient projected under 70% of its DV gets a common OTC dose (toggle in controls).
-- **Storage**: log entries `{ id, foodId, grams, at }` in `usePersistentState`, sanitized on load (unknown curated or catalog ids dropped). Catalog ids look like `fdc-172583`. Only today's entries count; entries older than 7 days are pruned on the next log. The pantry is `{ date, photos, found, have }` (food IDs), sanitized on load and ignored once the date isn't today. AI keys are never in page storage: the server keeps `[{ provider, key }]` (one per provider, in connect order) AES-GCM encrypted (key derived from `SITE_PASSWORD`) in an httpOnly, `SameSite=Strict` cookie scoped to `/api/meal-planner`, for 90 days. The PKCE verifier and state sit in `sessionStorage` only during the redirect to OpenRouter.
+- **Storage**: log entries `{ id, foodId, grams, at }` in `usePersistentState`, sanitized on load (unknown curated or catalog ids dropped). Catalog ids look like `fdc-172583`; dish ids look like `dish-58106230`. Only today's entries count; entries older than 7 days are pruned on the next log. Ingredients I have is `{ photos, items: [{ name, foodId | null, source: "scan" | "manual" }] }`, deduplicated by food ID (or grocery name when unmatched; marking an ingredient on hand adds a `manual` item named after the grocery), capped at 300; the old one-day `{ date, photos, found, have }` shape is converted on load. The shopping list is `[{ name, foodId | null, sent }]` under `shopping`, capped at 200, `reminders-ready` remembers the shortcut setup, and `suggest-from` is `"any"` or `"have"`. AI keys are never in page storage: the server keeps `[{ provider, key }]` (one per provider, in connect order) AES-GCM encrypted (key derived from `SITE_PASSWORD`) in an httpOnly, `SameSite=Strict` cookie scoped to `/api/meal-planner`, for 90 days. The PKCE verifier and state sit in `sessionStorage` only during the redirect to OpenRouter.
 - **Responsive**: single column; panel beside it on `lg:`, bottom sheet below. Icon-only buttons with 44px targets on mobile.
 - **Motion**: preview, log rows, suggestion cards and supplements open/close with `collapse`.
 
@@ -70,7 +87,7 @@ All routes are behind the site password.
 `POST /api/meal-planner/pantry`
 
 - Request: `{ photos: [{ mediaType: "image/jpeg" | "image/png" | "image/webp", data: "<base64>" }] }`, 1–4 photos, each under ~3 MB.
-- Response 200: `{ foodIds: string[], seen: string[], billing: { provider, free, fellBack }, providers }`. `billing` says which account served the scan, whether it was free, and whether free limits were used up first. `foodIds` are curated IDs from `foods.ts`; `seen` is every item the model named, mapped or not.
+- Response 200: `{ items: [{ name, foodId | null }], foodIds: string[], seen: string[], billing: { provider, free, fellBack }, providers }`. `items` is every item the model named (up to 120), each with its curated ID from `foods.ts` or `null`. `foodIds` and `seen` are the same data flattened. `billing` says which account served the scan, whether it was free, and whether free limits were used up first.
 - Errors (`{ error, providers }`): 400 bad body or photos; 401 (`reconnect: true` when no usable account is left) when nothing is connected or every key was rejected; keys a provider rejects are removed from the cookie on any response; 402 out of credits; 429 free limits used up with no paid account, or rate limited; 502 model call failed or returned unusable output (the message says when Google blocked the photo, cut the scan off, or rejected the request); 500 otherwise.
 
 ## AI Usage
@@ -83,14 +100,15 @@ Parsing and planning are deterministic. Only the kitchen-photo scan calls a mode
   - OpenRouter paid: `anthropic/claude-sonnet-5.5`. Anthropic: `claude-sonnet-5-5`. Sonnet reads labels and produce well and is cheaper than Opus.
   - OpenAI: `gpt-6.2-sol`, the same input price as Sonnet. xAI: `grok-4.7`, xAI's recommended general model, with image input.
 - **Calls**: Anthropic via `@anthropic-ai/sdk` `messages.create` (`max_tokens: 2000`). OpenRouter via `fetch` to `/chat/completions` with `image_url` data URLs (`max_tokens: 2000`). OpenAI and xAI via `fetch` to the Responses API (`/responses`) with a system message and `input_image` data URLs. Text is read from `output_text` or from message content, and a provider error message is shown when the call fails. Gemini via `fetch` to `models/<model>:generateContent` with `systemInstruction`, `inlineData` images, `responseMimeType: "application/json"`, `responseJsonSchema` for `{ items: [{ name, foodId }] }`, and `thinkingConfig.thinkingLevel: "LOW"` (`MINIMAL` is rejected by 3.8 Flash). `responseSchema` is not a Developer API field, and `maxOutputTokens` is left unset because that cap includes thinking tokens. Visible text is preferred over thought parts. If the schema or the thinking level is rejected or the answer is empty, the same photo is tried again with that constraint removed, still in JSON mode. A 503, a "high demand" error, a 404, or a used-up free limit moves the same photo to the next Gemini model. If the text is not the JSON list, food names in it are matched to the curated ids. All use default temperature and the user's key from the cookie.
-- **System prompt**: list only food that's visible or clearly labeled, never guess what's hidden; map each item to the closest ID on the given list or an obvious substitute (chicken thighs → chicken, sourdough → toast), else `null`; one entry per ingredient; reply with JSON only: `{"items":[{"name","foodId"}]}`.
+- **System prompt**: photos are a fridge, freezer, pantry or grocery receipt; be thorough (a full fridge often holds 30+ items; include condiments, drinks, spreads and labeled leftovers); list only what's visible or clearly labeled and never guess what's hidden; on a receipt, list each food line and expand abbreviations (ORG BNNA → bananas), skipping bags, tax, totals and non-food; map each item to the closest ID on the given list or an obvious substitute (chicken thighs → chicken, sourdough → toast), else an empty string, but still list it; one entry per item; reply with JSON only: `{"items":[{"name","foodId"}]}`.
 - **User prompt**: the photos (base64 blocks, data URLs or inline data, per provider), then `Ingredient list (id: name):` with one line per curated food.
-- **Parsing** (`scan-output.ts`): parses the whole text first, otherwise tries brace pairs until one is `{ items }` or a bare array, `try`/`catch` parse, checks the shape, keeps only known IDs. A thought that mentions `{braces}` no longer swallows the JSON after it.
+- **Parsing** (`scan-output.ts`): parses the whole text first, otherwise tries brace pairs until one is `{ items }` or a bare array, `try`/`catch` parse, checks the shape. An unknown or empty ID falls back to matching the item's name against curated names and aliases (longest first); items with no match are kept with `foodId: null`. Prose with no JSON is matched the same way, unless it names more than 12 foods (a dump of the ingredient list).
 
 ## Key Dependencies
 
 - `components/control-panel`: goals and schedule, Reset, Randomize
-- shadcn/ui: `Input`, `Button`, `Badge`, `Progress`, `Spinner`
+- shadcn/ui: `Input`, `Button`, `Badge`, `Progress`, `Spinner`, `Tabs`, `ToggleGroup`
+- Apple Shortcuts URL scheme (`shortcuts://run-shortcut`) and the Clipboard API for sending to Reminders
 - `@anthropic-ai/sdk` (server only): scans and key checks with a user's Anthropic key
 - Plain `fetch` (server only): OpenRouter OAuth PKCE, `/key` and `/chat/completions`; OpenAI and xAI Responses API; Gemini `generateContent`
 - `motion`, `lucide-react`
@@ -101,14 +119,21 @@ Parsing and planning are deterministic. Only the kitchen-photo scan calls a mode
 MealPlannerPage (page.tsx)
 └── MealPlanner
     ├── ControlsLayout / ControlPanel
-    ├── MealInput
-    ├── DailySummary
-    ├── Suggestions
-    │   ├── KitchenScan
-    │   │   └── AiConnect
-    │   └── SuggestionCard ×n (shopping markers)
-    ├── MicronutrientList
-    └── FoodLog
+    └── Tabs
+        ├── Today
+        │   ├── MealInput
+        │   ├── DailySummary
+        │   ├── Suggestions
+        │   │   ├── ToggleGroup (Any ingredients / Only what I have)
+        │   │   ├── KitchenScan
+        │   │   │   └── AiConnect
+        │   │   └── SuggestionCard ×n (cart and box markers)
+        │   ├── MicronutrientList
+        │   └── FoodLog
+        ├── Ingredients I have: PantryList
+        │   └── KitchenScan
+        └── Shopping list: ShoppingList
+            └── RemindersSetup
 ```
 
 ## Error Handling
@@ -117,8 +142,10 @@ MealPlannerPage (page.tsx)
 - Stored log entries with bad shapes or unknown food IDs are dropped on load.
 - Connect errors (a key the provider rejects, cancelled or forged OpenRouter callback with a mismatched `state`) show in red under the panel.
 - Photo scan errors (no account, free limit used up with no paid account, rejected key, no credits, model failure, bad photos) show the server's message in red under the scan button; the plan keeps working without photos.
+- In `build-recipes.py`, a USDA ingredient with no grocery mapping falls back to the first part of its description ("Kale, raw" → kale), so nothing is dropped. Check new names after a rebuild.
 - Model output that isn't valid JSON or names unknown IDs is dropped (502 if nothing usable).
 - Over budget or past bedtime: no meals are planned and a one-line message explains why.
+- "Only what I have" with nothing usable on hand: a message suggests scanning or switching to Any ingredients instead of an empty plan.
 
 ## File Structure
 
@@ -132,22 +159,29 @@ meal-planner/
 ├── food-log.tsx           today's entries
 ├── suggestions.tsx        plan + supplements
 ├── suggestion-card.tsx    one planned meal, shopping markers
-├── kitchen-scan.tsx       photo picker + scan status + billing line
+├── kitchen-scan.tsx       photo picker, receipt tip, scan status, billing line
+├── pantry-list.tsx        Ingredients I have tab
+├── shopping-list.tsx      Shopping list tab, send to Reminders, copy
+├── reminders-setup.tsx    one-time Shortcuts recipe
+├── shopping.ts            shopping list logic, shortcut URL
 ├── ai-connect.tsx         accounts panel (connected list, OpenRouter sign-in, API keys)
 ├── ai-providers.ts        provider names, key links, free/paid flags, billing copy
 ├── use-ai-account.ts      connected providers, OpenRouter callback, connect/remove
 ├── openrouter-login.ts    PKCE verifier/challenge, redirect and callback
 ├── photo-encode.ts        downscale photo → base64 JPEG
-├── pantry.ts              today's on-hand ingredients
+├── pantry.ts              Ingredients I have: merge, mark, remove, migrate old shape
 ├── scan-output.ts         model prompt list + defensive JSON parse
 ├── parse.ts               text → foods/grams
 ├── catalog.ts             USDA search and food lookup
 ├── catalog.json           trimmed Foundation + SR Legacy foods
 ├── build-catalog.py       re-downloads USDA archives and rewrites catalog.json
-├── planner.ts             slot planning, supplements
+├── planner.ts             slot planning, cookable check, variety, supplements
+├── recipes.json           ≈1,900 USDA FNDDS dishes with grocery ingredients
+├── recipes.ts             typed dishes, groceries, families
+├── build-recipes.py       downloads FNDDS and rewrites recipes.json
+├── grocery-match.ts       kitchen item names → groceries they cover
 ├── nutrition.ts           sums, targets, pace, formatting
-├── foods.ts               curated foods used by meal suggestions
-├── meals.ts               meal templates
+├── foods.ts               curated foods: aliases and scan IDs
 ├── data.ts                slug, DVs, supplements, control schema
 ├── types.ts
 ├── metadata.json

@@ -1,5 +1,6 @@
 import data from "./catalog.json";
 import { FOOD_BY_ID } from "./foods";
+import { DISHES } from "./recipes";
 import { NUTRIENT_KEYS, type Food, type NutrientKey } from "./types";
 
 /** [fdcId, shortName, description, grams, unit, ...nutrients in NUTRIENT_KEYS order] */
@@ -136,10 +137,10 @@ function toFood(row: CatalogRow): Food {
   };
 }
 
-const INDEX: Indexed[] = file.rows.map((row) => {
-  const words = foodTokens(row[2]);
-  return { food: toFood(row), words, set: new Set(words.flatMap(forms)) };
-});
+const INDEX: Indexed[] = [
+  ...file.rows.map((row) => ({ food: toFood(row), words: foodTokens(row[2]) })),
+  ...DISHES.map((dish) => ({ food: dish.food, words: foodTokens(dish.name) })),
+].map((entry) => ({ ...entry, set: new Set(entry.words.flatMap(forms)) }));
 
 const BY_ID = new Map(INDEX.map((entry) => [entry.food.id, entry.food]));
 
@@ -147,7 +148,7 @@ export function getFood(id: string): Food | undefined {
   return FOOD_BY_ID.get(id) ?? BY_ID.get(id);
 }
 
-/** Best Foundation / SR Legacy food whose name contains every word of the query. */
+/** Best Foundation / SR Legacy food or FNDDS dish whose name contains every word of the query. */
 export function searchCatalog(query: string): Food | undefined {
   const tokens = foodTokens(query);
   if (tokens.length === 0 || tokens.join(" ").length < 3) return undefined;

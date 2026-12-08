@@ -11,12 +11,14 @@ type MediaType = Photo["mediaType"];
 /** Base64 length cap per photo (~3 MB decoded); the client sends ~1280px JPEGs well under this. */
 const MAX_PHOTO_CHARS = 4_000_000;
 
-const SYSTEM = `You look at photos of a home fridge, freezer or pantry and list the food ingredients you can actually see.
+const SYSTEM = `You look at photos of a home fridge, freezer or pantry, or of a grocery receipt, and list every food and drink item in them.
 
 Rules:
-- Only list items that are visible or clearly labeled. Never guess what might be behind doors, in opaque containers, or out of frame.
-- Map each item to the single closest id from the ingredient list when it is the same ingredient or an obvious substitute a home cook would use (chicken thighs -> chicken, sourdough loaf -> toast, baby spinach -> spinach, any plain yogurt tub labeled Greek -> greek-yogurt). Use an empty string when nothing on the list fits.
-- One entry per distinct ingredient. Keep names short and plain, like "eggs" or "red bell peppers".
+- Be thorough. A full fridge often holds 30 or more items. Scan every shelf, drawer and door, and include condiments, sauces, drinks, spreads, leftovers in clear containers, and anything identifiable by its packaging or label.
+- Only list items that are visible or clearly labeled. Never guess what might be behind doors, in opaque unlabeled containers, or out of frame.
+- On a receipt, list each food or drink line item. Expand store abbreviations into plain names (ORG BNNA -> bananas, GRK YOG -> greek yogurt). Skip bags, tax, totals, discounts, and non-food goods.
+- Map each item to the single closest id from the ingredient list when it is the same ingredient or an obvious substitute a home cook would use (chicken thighs -> chicken, sourdough loaf -> toast, baby spinach -> spinach, any plain yogurt tub labeled Greek -> greek-yogurt). Use an empty string when nothing on the list fits, but still list the item.
+- One entry per distinct item. Keep names short and plain, like "eggs", "red bell peppers" or "sriracha".
 - Respond with JSON only, no prose: {"items":[{"name":"eggs","foodId":"egg"}]}. Use {"items":[]} if the photos show no food.`;
 
 function readPhotos(body: unknown): Photo[] | string {

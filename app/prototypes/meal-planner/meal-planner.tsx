@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { ControlPanel, ControlsLayout, useControls } from "@/components/control-panel";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { usePersistentState } from "@/hooks/use-persistent-state";
 import { DailySummary } from "./daily-summary";
 import { CONTROLS, SLUG } from "./data";
@@ -9,10 +10,33 @@ import { FoodLog } from "./food-log";
 import { MealInput } from "./meal-input";
 import { MicronutrientList } from "./micronutrient-list";
 import { add, buildTargets, dayFraction, localDateKey, sanitizeLog, sumLog, zero } from "./nutrition";
-import { addScan, availableToday, sanitizePantry, toggleHave } from "./pantry";
-import { planDay, suggestSupplements } from "./planner";
+import {
+  addItem,
+  addScan,
+  displayName,
+  EMPTY_PANTRY,
+  isMarked,
+  itemKey,
+  onHandMatcher,
+  removeItem,
+  sanitizePantry,
+  toggleHave,
+} from "./pantry";
+import { PantryList } from "./pantry-list";
+import { planDay, remainingSlots, suggestSupplements } from "./planner";
+import {
+  addShopping,
+  isListed,
+  missingFromPlan,
+  onList,
+  removeShopping,
+  sanitizeShopping,
+  toggleShopping,
+  withoutOnHand,
+} from "./shopping";
+import { ShoppingList } from "./shopping-list";
 import { Suggestions } from "./suggestions";
-import type { Diet, LogEntry, Pantry, ParsedItem } from "./types";
+import type { Diet, LogEntry, Pantry, ParsedItem, ScanItem, ShoppingItem, SuggestFrom } from "./types";
 
 function useNow(): Date | null {
   const [now, setNow] = useState<Date | null>(null);
@@ -25,12 +49,20 @@ function useNow(): Date | null {
   return now;
 }
 
+const sanitizeFlag = (stored: unknown) => (typeof stored === "boolean" ? stored : undefined);
+const sanitizeFrom = (stored: unknown) => (stored === "any" || stored === "have" ? stored : undefined);
+
 export function MealPlanner() {
   const controls = useControls(SLUG, CONTROLS);
   const v = controls.values;
   const [log, setLog] = usePersistentState<LogEntry[]>(SLUG, "log", [], sanitizeLog);
-  const [storedPantry, setPantry] = usePersistentState<Pantry | null>(SLUG, "pantry", null, sanitizePantry);
+  const [pantry, setPantry] = usePersistentState<Pantry>(SLUG, "pantry", EMPTY_PANTRY, sanitizePantry);
+  const [shopping, setShopping] = usePersistentState<ShoppingItem[]>(SLUG, "shopping", [], sanitizeShopping);
+  const [remindersReady, setRemindersReady] = usePersistentState(SLUG, "reminders-ready", false, sanitizeFlag);
+  const [from, setFrom] = usePersistentState<SuggestFrom>(SLUG, "suggest-from", "any", sanitizeFrom);
   const [pins, setPins] = useState<Record<string, string>>({});
+  const [shuffles, setShuffles] = useState(0);
+  const [tab, setTab] = useState("today");
   const now = useNow();
 
   const hour = now ? now.getHours() + now.getMinutes() / 60 : 12;
@@ -39,14 +71,21 @@ export function MealPlanner() {
 
   const targets = useMemo(() => buildTargets(v.calories, v.protein, v.carbs), [v.calories, v.protein, v.carbs]);
   const consumed = useMemo(() => sumLog(entries), [entries]);
-  const available = useMemo(() => availableToday(storedPantry, today), [storedPantry, today]);
-  const pantry = available ? storedPantry : null;
+  const onHand = useMemo(() => onHandMatcher(pantry), [pantry]);
+  const seed = `${today}:${shuffles}`;
   const plan = useMemo(
-    () => planDay(targets, consumed, hour, v.sleep, v.diet as Diet, pins, available),
-    [targets, consumed, hour, v.sleep, v.diet, pins, available],
+    () =>
+      planDay(targets, consumed, hour, v.sleep, v.diet as Diet, {
+        pins,
+        onHand: from === "have" ? onHand : undefined,
+        seed,
+      }),
+    [targets, consumed, hour, v.sleep, v.diet, pins, from, onHand, seed],
   );
+  const slotsLeft = remainingSlots(hour, v.sleep, targets.kcal - consumed.kcal).length;
   const projected = useMemo(() => plan.reduce((acc, m) => add(acc, m.nutrients), add(zero(), consumed)), [plan, consumed]);
   const supplements = v.supplements ? suggestSupplements(projected) : [];
+  const missing = missingFromPlan(plan, pantry).filter((item) => !onList(shopping, itemKey(item)));
 
   function logItems(items: ParsedItem[] | { food: ParsedItem["food"]; grams: number }[]) {
     const at = new Date().toISOString();
@@ -56,46 +95,111 @@ export function MealPlanner() {
     ]);
   }
 
+  function scanned(photos: number, items: ScanItem[]) {
+    const next = addScan(pantry, photos, items);
+    setPins({});
+    setPantry(next);
+    setShopping((list) => withoutOnHand(list, next));
+  }
+
+  const stock =
+    pantry.items.length > 0
+      ? {
+          status: (grocery: string) =>
+            isMarked(pantry, grocery) ? ("marked" as const) : onHand(grocery) ? ("scanned" as const) : ("missing" as const),
+          listed: (grocery: string) => isListed(shopping, grocery),
+          onToggleHave: (slot: string, dishId: string, grocery: string) => {
+            // Keep this dish in its slot so marking an ingredient doesn't swap the card out from under the tap.
+            setPins((p) => ({ ...p, [slot]: dishId }));
+            if (!isMarked(pantry, grocery)) setShopping((list) => removeShopping(list, itemKey({ name: grocery, foodId: null })));
+            setPantry((current) => toggleHave(current, grocery));
+          },
+          onToggleShopping: (grocery: string) =>
+            setShopping((list) => toggleShopping(list, { name: displayName(grocery), foodId: null })),
+        }
+      : undefined;
+
   return (
     <ControlsLayout panel={<ControlPanel controls={controls} />}>
-      <div className="flex flex-col gap-6">
-        <h1 className="text-lg font-medium">Meal Planner</h1>
-        <MealInput onAdd={logItems} />
-        <DailySummary consumed={consumed} targets={targets} hour={hour} fraction={dayFraction(hour, v.wake, v.sleep)} />
-        <Suggestions
-          plan={plan}
-          supplements={supplements}
-          projected={projected}
-          targets={targets}
-          onLog={(meal) => logItems(meal.ingredients)}
-          onSwap={(slot, id) => setPins((p) => ({ ...p, [slot]: id }))}
-          pantry={pantry}
-          onScanned={(photos, foodIds) => {
-            setPins({});
-            setPantry((current) => addScan(current, today, photos, foodIds));
-          }}
-          onClearPantry={() => {
-            setPins({});
-            setPantry(null);
-          }}
-          onToggleHave={(slot, mealId, foodId) => {
-            // Keep this meal in its slot so marking an ingredient doesn't swap the card out from under the tap.
-            setPins((p) => ({ ...p, [slot]: mealId }));
-            setPantry((current) => (current ? toggleHave(current, foodId) : current));
-          }}
-        />
-        <section className="flex flex-col gap-3">
-          <h2 className="font-medium">Vitamins & minerals</h2>
-          <MicronutrientList consumed={consumed} targets={targets} />
-        </section>
-        <section className="flex flex-col gap-3">
-          <h2 className="font-medium">Eaten today</h2>
-          <FoodLog entries={entries} onRemove={(id) => setLog((c) => c.filter((e) => e.id !== id))} />
-        </section>
-        <p className="text-xs text-muted-foreground">
-          Nutrients: USDA FoodData Central, Foundation Foods (October 2026) and SR Legacy.
-        </p>
-      </div>
+      <Tabs value={tab} onValueChange={setTab} className="gap-6">
+        <div className="flex flex-col gap-3">
+          <h1 className="text-lg font-medium">Meal Planner</h1>
+          <TabsList className="w-full group-data-horizontal/tabs:h-11 sm:group-data-horizontal/tabs:h-8">
+            <TabsTrigger value="today">Today</TabsTrigger>
+            <TabsTrigger value="pantry">Ingredients I have</TabsTrigger>
+            <TabsTrigger value="shopping">Shopping list</TabsTrigger>
+          </TabsList>
+        </div>
+        <TabsContent value="today" className="flex flex-col gap-6 text-base">
+          <MealInput onAdd={logItems} />
+          <DailySummary consumed={consumed} targets={targets} hour={hour} fraction={dayFraction(hour, v.wake, v.sleep)} />
+          <Suggestions
+            plan={plan}
+            supplements={supplements}
+            projected={projected}
+            targets={targets}
+            onLog={(meal) => logItems([{ food: meal.dish.food, grams: meal.grams }])}
+            onSwap={(slot, id) => setPins((p) => ({ ...p, [slot]: id }))}
+            from={from}
+            onFromChange={(next) => {
+              setPins({});
+              setFrom(next);
+            }}
+            slotsLeft={slotsLeft}
+            pantry={pantry}
+            stock={stock}
+            onScanned={scanned}
+            onShowPantry={() => setTab("pantry")}
+            onShuffle={() => {
+              setPins({});
+              setShuffles((n) => n + 1);
+            }}
+          />
+          <section className="flex flex-col gap-3">
+            <h2 className="font-medium">Vitamins & minerals</h2>
+            <MicronutrientList consumed={consumed} targets={targets} />
+          </section>
+          <section className="flex flex-col gap-3">
+            <h2 className="font-medium">Eaten today</h2>
+            <FoodLog entries={entries} onRemove={(id) => setLog((c) => c.filter((e) => e.id !== id))} />
+          </section>
+          <p className="text-xs text-muted-foreground">
+            Nutrients: USDA FoodData Central, Foundation Foods (October 2026) and SR Legacy.
+          </p>
+        </TabsContent>
+        <TabsContent value="pantry" className="text-base">
+          <PantryList
+            pantry={pantry}
+            onScanned={scanned}
+            onRemove={(key) => {
+              setPins({});
+              setPantry((current) => removeItem(current, key));
+            }}
+            onClear={() => {
+              setPins({});
+              setPantry(EMPTY_PANTRY);
+            }}
+          />
+        </TabsContent>
+        <TabsContent value="shopping" className="text-base">
+          <ShoppingList
+            list={shopping}
+            missing={missing}
+            remindersReady={remindersReady}
+            onReadyChange={setRemindersReady}
+            onAdd={(items) => setShopping((list) => addShopping(list, items))}
+            onRemove={(key) => setShopping((list) => removeShopping(list, key))}
+            onGot={(item) => {
+              setPins({});
+              setPantry((current) => addItem(current, item));
+              setShopping((list) => removeShopping(list, itemKey(item)));
+            }}
+            onSent={(keys) =>
+              setShopping((list) => list.map((item) => (keys.includes(itemKey(item)) ? { ...item, sent: true } : item)))
+            }
+          />
+        </TabsContent>
+      </Tabs>
     </ControlsLayout>
   );
 }

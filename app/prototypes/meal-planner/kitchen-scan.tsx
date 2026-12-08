@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { Camera, X } from "lucide-react";
+import { Camera } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -10,14 +10,16 @@ import { AiConnect } from "./ai-connect";
 import { billingOrder, billingResult } from "./ai-providers";
 import { MAX_PHOTOS } from "./pantry";
 import { encodePhoto } from "./photo-encode";
-import type { AiProvider, Billing, Pantry, ScanResult } from "./types";
+import type { AiProvider, Billing, ScanItem, ScanResult } from "./types";
 import { useAiAccount } from "./use-ai-account";
 
 type KitchenScanProps = {
-  /** Today's pantry, or null when there are no photos from today. */
-  pantry: Pantry | null;
-  onScanned: (photos: number, foodIds: string[]) => void;
-  onClear: () => void;
+  /** Ingredients on hand and the photos they came from. */
+  count: number;
+  photos: number;
+  onScanned: (photos: number, items: ScanItem[]) => void;
+  /** Opens the full ingredient list. Omitted where the list is already shown. */
+  onShowList?: () => void;
 };
 
 type ScanResponse = Partial<ScanResult> & { error?: string; providers?: AiProvider[] };
@@ -29,6 +31,17 @@ class ScanError extends Error {
   ) {
     super(message);
   }
+}
+
+function scanItems(body: ScanResponse): ScanItem[] {
+  if (Array.isArray(body.items)) {
+    return body.items.flatMap((item) =>
+      item && typeof item.name === "string" && item.name.trim()
+        ? [{ name: item.name, foodId: typeof item.foodId === "string" ? item.foodId : null }]
+        : [],
+    );
+  }
+  return (body.foodIds ?? []).map((foodId) => ({ name: foodId, foodId }));
 }
 
 async function scan(files: File[]): Promise<{ result: ScanResult; providers?: AiProvider[] }> {
@@ -46,10 +59,13 @@ async function scan(files: File[]): Promise<{ result: ScanResult; providers?: Ai
       : `The scan didn't finish (${response.status}). Try again.`;
     throw new ScanError(typeof body.error === "string" ? body.error : fallback, providers);
   }
-  return { result: { foodIds: body.foodIds, seen: body.seen ?? [], billing: body.billing }, providers };
+  return {
+    result: { foodIds: body.foodIds, seen: body.seen ?? [], items: scanItems(body), billing: body.billing },
+    providers,
+  };
 }
 
-export function KitchenScan({ pantry, onScanned, onClear }: KitchenScanProps) {
+export function KitchenScan({ count, photos, onScanned, onShowList }: KitchenScanProps) {
   const input = useRef<HTMLInputElement>(null);
   const account = useAiAccount();
   const [busy, setBusy] = useState(0);
@@ -72,7 +88,7 @@ export function KitchenScan({ pantry, onScanned, onClear }: KitchenScanProps) {
       const { result, providers } = await scan(files);
       if (providers) account.sync(providers);
       setLastBilling(result.billing ?? null);
-      onScanned(files.length, result.foodIds);
+      onScanned(files.length, result.items);
     } catch (e) {
       const message = e instanceof Error && e.message ? e.message : "Couldn't read the photos. Try again.";
       setScanError(message);
@@ -91,7 +107,7 @@ export function KitchenScan({ pantry, onScanned, onClear }: KitchenScanProps) {
     else setManaging((m) => !m);
   }
 
-  const found = pantry ? pantry.found.length : 0;
+  const summary = `${count} ingredient${count === 1 ? "" : "s"}${photos > 0 ? ` from ${photos} photo${photos === 1 ? "" : "s"}` : ""}`;
 
   return (
     <div className="flex flex-col gap-2">
@@ -108,28 +124,19 @@ export function KitchenScan({ pantry, onScanned, onClear }: KitchenScanProps) {
           <Spinner />
           Reading {busy === 1 ? "photo" : `${busy} photos`}…
         </p>
-      ) : pantry ? (
+      ) : count > 0 ? (
         <div className="flex items-center justify-between gap-2">
-          <p className="min-w-0 text-sm text-muted-foreground">
-            {found} ingredient{found === 1 ? "" : "s"} from {pantry.photos} photo{pantry.photos === 1 ? "" : "s"}
-          </p>
-          <div className="flex shrink-0 gap-1">
-            {ready && (
-              <Button variant="outline" className="h-11 sm:h-8" onClick={start} aria-label="Add kitchen photos">
-                <Camera />
-                <span className="hidden sm:inline">Add photo</span>
-              </Button>
-            )}
-            <Button
-              variant="ghost"
-              size="icon"
-              className="size-11 text-muted-foreground sm:size-8"
-              onClick={onClear}
-              aria-label="Stop using kitchen photos"
-            >
-              <X />
+          {onShowList ? (
+            <Button variant="link" className="h-11 min-w-0 px-0 text-sm text-muted-foreground sm:h-8" onClick={onShowList}>
+              {summary}
             </Button>
-          </div>
+          ) : (
+            <p className="min-w-0 text-sm text-muted-foreground">{summary}</p>
+          )}
+          <Button variant="outline" className="h-11 shrink-0 sm:h-8" onClick={start} aria-label="Scan more photos">
+            <Camera />
+            <span className="hidden sm:inline">Add photo</span>
+          </Button>
         </div>
       ) : (
         <Button
@@ -140,8 +147,14 @@ export function KitchenScan({ pantry, onScanned, onClear }: KitchenScanProps) {
           aria-expanded={ready ? undefined : showPanel}
         >
           <Camera />
-          Plan from photos of your fridge or pantry
+          Scan your fridge, pantry or a receipt
         </Button>
+      )}
+      {busy === 0 && (
+        <p className="text-xs text-muted-foreground">
+          A grocery receipt lists every item you bought, so nothing gets missed. The more photos you add, the more
+          ingredients are found.
+        </p>
       )}
       <AnimatePresence initial={false}>
         {ready && busy === 0 && (
