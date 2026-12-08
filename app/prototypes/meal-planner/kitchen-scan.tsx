@@ -41,7 +41,9 @@ async function scan(files: File[]): Promise<{ result: ScanResult; providers?: Ai
   const body = (await response.json().catch(() => ({}))) as ScanResponse;
   const providers = Array.isArray(body.providers) ? body.providers : undefined;
   if (!response.ok || !Array.isArray(body.foodIds)) {
-    const fallback = response.ok ? "Couldn't read the photos. Try again." : "The scan didn't finish. Try again.";
+    const fallback = response.ok
+      ? "Couldn't read the photos. Try again."
+      : `The scan didn't finish (${response.status}). Try again.`;
     throw new ScanError(typeof body.error === "string" ? body.error : fallback, providers);
   }
   return { result: { foodIds: body.foodIds, seen: body.seen ?? [], billing: body.billing }, providers };
