@@ -197,6 +197,7 @@ async function callResponses(provider: "openai" | "xai", { key, system, photos, 
   return text ? { kind: "ok", text } : { kind: "failed", message: "Couldn't read the photos. Try again." };
 }
 
+/** OpenAPI schema. `responseSchema` is what Gemini enforces; `responseJsonSchema` is not. */
 const SCAN_SCHEMA = {
   type: "object",
   properties: {
@@ -206,7 +207,7 @@ const SCAN_SCHEMA = {
         type: "object",
         properties: {
           name: { type: "string" },
-          foodId: { type: ["string", "null"] },
+          foodId: { type: "string", nullable: true },
         },
         required: ["name", "foodId"],
       },
@@ -221,7 +222,7 @@ type GeminiBody = {
   promptFeedback?: { blockReason?: string };
 };
 
-function geminiRequest(system: string, photos: Photo[], prompt: string, mode: "full" | "schema" | "plain") {
+function geminiRequest(system: string, photos: Photo[], prompt: string, mode: "schema" | "plain") {
   return {
     systemInstruction: { parts: [{ text: system }] },
     contents: [
@@ -231,10 +232,11 @@ function geminiRequest(system: string, photos: Photo[], prompt: string, mode: "f
       },
     ],
     generationConfig: {
-      maxOutputTokens: 8192,
-      ...(mode === "full" ? { thinkingConfig: { thinkingLevel: "LOW", includeThoughts: false } } : {}),
-      responseMimeType: "application/json",
-      ...(mode !== "plain" ? { responseJsonSchema: SCAN_SCHEMA } : {}),
+      // Thinking tokens count against maxOutputTokens. A low cap comes back empty.
+      thinkingConfig: { thinkingLevel: "LOW" },
+      ...(mode === "schema"
+        ? { responseMimeType: "application/json", responseSchema: SCAN_SCHEMA }
+        : {}),
     },
   };
 }
@@ -245,13 +247,15 @@ function geminiOutcome(body: GeminiBody | null): Outcome {
     return { kind: "failed", message: "Google blocked that photo. Try another one." };
   }
   const candidate = body?.candidates?.[0];
+  // The food list can sit in a thought part. Empty parts are just the thought signature.
   const text = (candidate?.content?.parts ?? [])
-    .filter((part) => part.thought !== true && typeof part.text === "string")
-    .map((part) => part.text as string)
-    .join("");
+    .map((part) => (typeof part.text === "string" ? part.text : ""))
+    .filter(Boolean)
+    .join("\n");
   if (text) return { kind: "ok", text };
   if (candidate?.finishReason === "MAX_TOKENS") return { kind: "failed", message: "The scan was cut off. Try again." };
-  return { kind: "failed", message: "Couldn't read the photos. Try again." };
+  const reason = candidate?.finishReason ? ` (${candidate.finishReason})` : "";
+  return { kind: "failed", message: `Google Gemini returned no reading${reason}. Try again.` };
 }
 
 type GoogleError = {
@@ -259,7 +263,7 @@ type GoogleError = {
 };
 
 async function callGemini({ key, system, photos, prompt }: Call): Promise<Outcome> {
-  let mode: "full" | "schema" | "plain" = "full";
+  let mode: "schema" | "plain" = "schema";
   let rateRetried = false;
   for (;;) {
     const response = await fetch(`${base.gemini()}/models/${MODELS.gemini}:generateContent`, {
@@ -269,9 +273,8 @@ async function callGemini({ key, system, photos, prompt }: Call): Promise<Outcom
     });
     if (response.ok) {
       const outcome = geminiOutcome((await response.json().catch(() => null)) as GeminiBody | null);
-      const empty = outcome.kind === "failed" && outcome.message === "Couldn't read the photos. Try again.";
-      if (!empty || mode === "plain") return outcome;
-      mode = mode === "full" ? "schema" : "plain";
+      if (outcome.kind === "ok" || mode === "plain") return outcome;
+      mode = "plain";
       continue;
     }
     const raw = await readError(response);
@@ -281,10 +284,9 @@ async function callGemini({ key, system, photos, prompt }: Call): Promise<Outcom
     } catch {
       error = undefined;
     }
-    // Gemini 3.8 rejects JSON mode without a schema, and rejects thinking levels it doesn't support.
-    // Drop one constraint at a time before treating the request as a failure.
-    if (response.status === 400 && mode !== "plain" && !/API_KEY_INVALID|API key not valid/i.test(raw)) {
-      mode = mode === "full" ? "schema" : "plain";
+    // A schema Gemini rejects should not hide the photo. Ask once in plain text.
+    if (response.status === 400 && mode === "schema" && !/API_KEY_INVALID|API key not valid/i.test(raw)) {
+      mode = "plain";
       continue;
     }
     if (response.status === 429) {
