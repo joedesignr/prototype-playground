@@ -151,7 +151,6 @@ export function MealPlanner() {
             projected={projected}
             targets={targets}
             onLog={(meal) => logItems([{ food: meal.dish.food, grams: meal.grams }])}
-            onSwap={(slot, id) => updateChoices((c) => ({ ...c, pins: { ...c.pins, [slot]: id } }))}
             onReplace={(meal) => updateChoices((c) => replaceIn(c, meal.slot.label, meal.dish.id, meal.nutrients))}
             from={from}
             onFromChange={(next) => {

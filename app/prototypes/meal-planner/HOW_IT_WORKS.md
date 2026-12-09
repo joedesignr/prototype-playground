@@ -2,7 +2,7 @@
 
 ## What It Does
 
-You type what you ate in plain text ("2 eggs, toast and a latte"). It works out calories, macros and nine vitamins/minerals, shows whether you're ahead of or behind pace for this time of day, and plans portioned real dishes (about 1,900 from the USDA's survey food database), snacks and supplements for the rest of the day that land closest to your targets. Optionally, photos of your fridge, freezer, pantry or a grocery receipt fill **Ingredients I have**, and a toggle plans either from any ingredients (closest to your goals) or only from what you have (no store run). Missing meal ingredients go on a **Shopping list** that can be sent to Apple Reminders. Each suggestion can be replaced by a nutritionally similar dish, and opens a recipe page (ingredients, method, nutrition) that can be shared by link.
+You type what you ate in plain text ("2 eggs, toast and a latte"). It works out calories, macros and nine vitamins/minerals, shows whether you're ahead of or behind pace for this time of day, and plans portioned real dishes (about 1,900 from the USDA's survey food database), snacks and supplements for the rest of the day that land closest to your targets. Optionally, photos of your fridge, freezer, pantry or a grocery receipt fill **Ingredients I have**, and a toggle plans either from any ingredients (closest to your goals) or only from what you have (no store run). Missing meal ingredients go on a **Shopping list** that can be sent to Apple Reminders. Each suggestion is the top of an endless card stack: swipe it away in either direction for a nutritionally similar dish. Tapping a card opens a recipe page (ingredients, method, nutrition) that can be shared by link.
 
 ## Architecture
 
@@ -19,13 +19,13 @@ You type what you ate in plain text ("2 eggs, toast and a latte"). It works out 
                                                │──► MicronutrientList
                                                ▼
         planner.ts: remainingSlots(now) ──► for each slot, every candidate × portion scale
-                    scored against remaining budget ──► best + 2 alternatives
+                    scored against remaining budget ──► best dish per slot
                     candidates: recipes.json (≈1,900 USDA FNDDS dishes, each broken into grocery ingredients)
                                 "Only what I have" keeps dishes cookable from on-hand groceries (grocery-match.ts)
                     seeded pick among near-best dishes (seed = date + Shuffle count)
                                                │
                     projected = consumed + plan ──► suggestSupplements (< 70% DV)
-                    plan choices (Shuffle count, pins, Replace skips) ──► pp:meal-planner:plan-choices (today only)
+                    plan choices (Shuffle count, pins, swiped-away dishes) ──► pp:meal-planner:plan-choices (today only)
 
  card tap ──► /prototypes/meal-planner/recipe/<foodCode>?g=<grams>&s=<servings>
               server: recipe-details.json (USDA batch recipe) scaled to the portion
@@ -65,16 +65,15 @@ You type what you ate in plain text ("2 eggs, toast and a latte"). It works out 
 - **Settings** (`settings-panel.tsx`): **Goals and schedule** is the shared control panel (`useControls` + `ControlPanel`: daily calories, protein %, carbs %, wake up, bedtime, diet, suggest supplements, with Randomize and Reset), saved per browser as before. **Appearance** is a Dark / Light switch that sets the site-wide theme (`next-themes`, the same setting as the header's theme menu; if that menu is on System, the switch shows whichever theme System resolved to). New settings go in their own section on this tab. There is no controls drawer or side panel any more.
 - **Kitchen photos**: once connected, "Scan your fridge, pantry or a receipt" opens the camera or photo library (up to 4 photos per scan, on Today or Ingredients I have). A line under it explains that a grocery receipt catches every item and more photos find more. The file input accepts only JPEG, PNG and WebP, so current iOS converts a HEIC camera photo to JPEG before the page sees it. The browser downscales to a 1280px JPEG (resized while decoding, with an `<img>` fallback for HEIC) and the API returns every item it named, each with a curated food ID or `null`. Scans merge into Ingredients I have; "N ingredients from M photos" on Today opens that tab. Photos themselves are never stored.
 - **Ingredients I have**: every scanned item, including ones the planner can't cook with (sriracha, kombucha), alphabetically, plus anything marked on hand from a meal card ("Added by you"). Items stay across days until removed with X or Clear all. An item that doesn't match any dish ingredient is labeled "Not in any recipe".
-- **Build suggestions from** (toggle above the scan button, remembered as `suggest-from`; switching clears pinned alternatives):
+- **Build suggestions from** (toggle above the scan button, remembered as `suggest-from`; switching clears pins and swiped-away dishes):
   - **Any ingredients** (default): every dish, scored only on fit to the remaining calories, macros and micronutrients. What's on hand doesn't change the ranking.
   - **Only what I have** (`cookable` in `planner.ts`): a dish counts when its main ingredient (largest share) is on hand and the missing ones are minor: each under 12% of the dish's weight, together under 20%, at most two. Those are shown as "Without …" and score +0.1 each. Basics are always on hand. The ingredient list is the real limit: the more you scan, the more dishes qualify. If nothing can be made, a message suggests scanning or switching modes; if only some slots can be filled, a line says so. Left-out ingredients don't reduce the dish's listed nutrients.
-  - In both modes, a meal nearly the same as one already planned today scores +0.3, and alternatives are other distinct dishes from the top of the ranking.
+  - In both modes, a meal nearly the same as one already planned today scores +0.3.
 - **Shopping markers**: while Ingredients I have isn't empty, each meal ingredient not on hand gets a dashed cart button (add to or remove from the shopping list) and a box button (I have this, which removes it from the shopping list). Scanned ingredients show neither. The card header shows "N to buy" or "All on hand". Marking pins the slot's current meal so the card doesn't swap under your finger, and later slots re-plan. With markers, the portion sits under the name on phones so names aren't cut off.
 - **Shopping list**: items added from meal cards, or all at once with "Add N missing from today's meals". Names are grocery names, capitalized ("Cheddar cheese"). Check moves an item to Ingredients I have; X removes it. A scan that finds an item also takes it off the list, so scanning the receipt after shopping clears what was bought.
 - **Reminders**: browsers can't write to Reminders, so "Send N to Reminders" copies the unsent items (one per line) and opens `shortcuts://run-shortcut?name=Meal%20Planner%20Groceries&input=clipboard`. The first send shows the five-step recipe for that shortcut (Get Clipboard → Split Text by New Lines → Repeat with Each → Add New Reminder with Repeat Item to the user's list); "I made it. Send now" remembers that and sends. Sent items are labeled and not sent again; once all are sent the button becomes "Send all again". **Copy list** copies everything; pasting it into a new reminder makes one reminder per line, with no shortcut needed.
-- **Alternatives**: tapping one pins it to that slot and the later slots re-plan around it.
-- **Replace** (on each card): skips that card's dish for the rest of the day and picks, from the 80 dishes that best fit the remaining goals, the one whose portion is closest in calories (weighted 2×), protein, carbs and fat to the dish replaced, at whichever portion size matches best. A replacement must be distinct from the dish it replaces (not the same main groceries or first word). Other cards stay; later slots re-plan around it. Shuffle and switching modes clear replacements.
-- **Plan choices** (Shuffle count, tapped alternatives, replacements) are stored under `plan-choices` with today's date, so opening a recipe and coming back, or reloading, keeps the same plan. A new day starts fresh.
+- **Swipe stacks** (`swipe-stack.tsx`): each meal card sits on a stack (two card edges peek out below it). Dragging it sideways tilts it; letting go past 90 px, or flicking faster than 500 px/s, flies it off the screen in that direction (left and right mean the same thing) and the next card rises from the stack. A shorter drag springs back, and a drag never opens the recipe (the click after a drag is swallowed; the title link has `draggable={false}` so the browser's link drag doesn't cancel the swipe). Vertical swipes scroll the page (`touch-pan-y`). Arrow Left/Right on a focused card, or a focus-visible "Show another …" button for screen readers, do the same. With reduced motion the card swaps without flying. Each swipe skips that card's dish for the rest of the day and picks, from the 80 dishes that best fit the remaining goals, the one whose portion is closest in calories (weighted 2×), protein, carbs and fat to the dish replaced, at whichever portion size matches best. The next dish must be distinct from the dish it replaces (not the same main groceries or first word). Other cards stay; later slots re-plan around it. Shuffle and switching modes bring back swiped-away dishes.
+- **Plan choices** (Shuffle count, pins from shopping markers, swiped-away dishes) are stored under `plan-choices` with today's date, so opening a recipe and coming back, or reloading, keeps the same plan. A new day starts fresh.
 - **Recipe page** (`recipe/[id]/page.tsx`, server-rendered; tap anywhere on a card that isn't a button; the title is a link stretched over the card): slot kinds, name, portion, kcal and macros per serving, diet badge, a Servings stepper (1–12), **Ingredients**, **Method**, **Nutrition per serving** (macros, fiber, and each tracked micronutrient with % Daily Value), and the USDA source. Unknown ids 404.
   - **Ingredients** come from the FNDDS batch recipe itself (`recipe-details.json`, built with `recipes.json`): each top-level ingredient with a plain name, the full USDA description, grams in the batch, and the USDA's own household measure when it gave one ("1½ lb", "2 cups", "3 tbsp"). The batch's finished weight is its raw ingredient weight adjusted by FNDDS's moisture change while cooking; ingredient grams are scaled to the planned portion × servings. When the batch makes at least 1.5 servings, a toggle shows the original batch amounts. Kitchen basics are listed separately under "Cupboard basics".
   - **Method**: FNDDS has no cooking instructions, so "Write the cooking steps" asks the user's own AI account (free first, same order as scans). Steps are kept per dish (last 40) and shown with prep and cook times, numbered Prep and Cook lists, and up to 2 tips. Without an account, the button opens the accounts panel.
@@ -154,7 +153,8 @@ MealPlannerPage (page.tsx)
         │   │   ├── ToggleGroup (Any ingredients / Only what I have)
         │   │   ├── KitchenScan
         │   │   │   └── AiConnect
-        │   │   └── SuggestionCard ×n (link to recipe, Replace, Ate this, cart and box markers)
+        │   │   └── SwipeStack ×n
+        │   │       └── SuggestionCard (link to recipe, Ate this, cart and box markers)
         │   ├── MicronutrientList
         │   └── FoodLog
         ├── Ingredients I have: PantryList
@@ -199,13 +199,14 @@ meal-planner/
 ├── food-log.tsx           today's entries
 ├── suggestions.tsx        plan + supplements
 ├── suggestion-card.tsx    one planned meal, shopping markers
+├── swipe-stack.tsx        endless swipe-away stack per meal slot
 ├── kitchen-scan.tsx       photo picker, receipt tip, scan status, billing line
 ├── pantry-list.tsx        Ingredients I have tab
 ├── settings-panel.tsx     Settings tab: goals and schedule, appearance
 ├── shopping-list.tsx      Shopping list tab, send to Reminders, copy
 ├── reminders-setup.tsx    one-time Shortcuts recipe
 ├── shopping.ts            shopping list logic, shortcut URL
-├── plan-choices.ts        today's Shuffle count, pins and replacements (stored)
+├── plan-choices.ts        today's Shuffle count, pins and swiped-away dishes (stored)
 ├── recipe/[id]/page.tsx   recipe page route (server)
 ├── recipe-detail.tsx      recipe page: header, servings, sections
 ├── recipe-ingredients.tsx ingredient amounts, servings / USDA batch toggle

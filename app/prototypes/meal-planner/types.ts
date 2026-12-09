@@ -74,7 +74,6 @@ export type PlannedMeal = {
   /** Groceries left out because they aren't on hand ("Only what I have"). */
   without: string[];
   nutrients: Nutrients;
-  alternatives: Dish[];
 };
 
 export type Supplement = { name: string; dose: string; covers: MicroKey };

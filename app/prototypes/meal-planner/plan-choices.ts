@@ -2,7 +2,7 @@ import type { Replacement } from "./planner";
 import { NUTRIENT_KEYS, type Nutrients } from "./types";
 
 /**
- * What the user changed about today's plan: Shuffle count, alternatives tapped, cards replaced.
+ * What the user changed about today's plan: Shuffle count, cards pinned while marking ingredients, cards swiped away.
  * Stored so opening a recipe and coming back keeps the same plan; a new day starts fresh.
  */
 export type PlanChoices = {
