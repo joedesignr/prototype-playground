@@ -87,9 +87,10 @@ export function MealPlanner() {
         pins,
         replaced,
         onHand: from === "have" ? onHand : undefined,
+        favor: from === "any" && pantry.items.length > 0 ? onHand : undefined,
         seed,
       }),
-    [targets, consumed, hour, v.sleep, v.diet, pins, replaced, from, onHand, seed],
+    [targets, consumed, hour, v.sleep, v.diet, pins, replaced, from, onHand, pantry.items.length, seed],
   );
   const slotsLeft = remainingSlots(hour, v.sleep, targets.kcal - consumed.kcal).length;
   const projected = useMemo(() => plan.reduce((acc, m) => add(acc, m.nutrients), add(zero(), consumed)), [plan, consumed]);
