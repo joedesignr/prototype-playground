@@ -180,6 +180,7 @@ Every prototype has a `HOW_IT_WORKS.md`, kept current on every change, with thes
 - Use `components/control-panel`: define a schema with `defineControls` in `data.ts`, call `useControls(<slug>, SCHEMA)`, render `<ControlsLayout panel={<ControlPanel controls={controls} />}>`. You get typed values, persistence, Reset and **Randomize** for free. Supported control types: `slider`, `toggle`, `select` (add new types to the library, not to the prototype).
 - Every control panel has Randomize next to Reset. Mark a control `randomize: false` if randomizing it makes no sense.
 - `ControlsLayout` puts the panel beside the subject from `lg:` up and in a bottom sheet below that, so it never covers what it controls. Don't build your own panel layout.
+- Exception: a tabbed, app-style prototype may host the same `ControlPanel` in a **Settings** tab instead of `ControlsLayout`, when the owner asks for it (Meal Planner does). Keep Randomize and Reset, and put other app-wide settings (such as the theme) in that tab as their own sections.
 
 ### Mobile first
 
