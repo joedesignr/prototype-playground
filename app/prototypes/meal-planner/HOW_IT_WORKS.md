@@ -2,7 +2,7 @@
 
 ## What It Does
 
-You type what you ate in plain text ("2 eggs, toast and a latte"). It works out calories, macros and nine vitamins/minerals, shows whether you're ahead of or behind pace for this time of day, and plans portioned real dishes (about 1,900 from the USDA's survey food database), snacks and supplements for the rest of the day that land closest to your targets. Optionally, photos of your fridge, freezer, pantry or a grocery receipt fill **Ingredients I have**, and a toggle plans either from any ingredients (closest to your goals) or only from what you have (no store run). Missing meal ingredients go on a **Shopping list** that can be sent to Apple Reminders. Each suggestion is the top of an endless card stack: swipe it away in either direction for a nutritionally similar dish. Tapping a card opens a recipe page (ingredients, method, nutrition) that can be shared by link.
+You type what you ate in plain text ("2 eggs, toast and a latte"). It works out calories, macros and nine vitamins/minerals, shows whether you're ahead of or behind pace for this time of day, and plans portioned real dishes (about 1,900 from the USDA's survey food database), snacks and supplements for the rest of the day that land closest to your targets. Optionally, photos of your fridge, freezer, pantry or a grocery receipt fill **Ingredients I have**, and a toggle plans either from any ingredients (closest to your goals) or only from what you have (no store run). Missing meal ingredients go on a **Shopping list** that can be sent to Apple Reminders. A barcode scanner (camera or typed number) looks packaged products up in Open Food Facts to log them, add them to Ingredients I have, or put them on the Shopping list. Each suggestion is the top of an endless card stack: swipe it away in either direction for a nutritionally similar dish. Tapping a card opens a recipe page (ingredients, method, nutrition) that can be shared by link.
 
 ## Architecture
 
@@ -48,11 +48,25 @@ You type what you ate in plain text ("2 eggs, toast and a latte"). It works out 
                    Shopping list (pp:meal-planner:shopping) ──► clipboard + shortcuts://run-shortcut
                                       │                          ──► user's shortcut ──► Reminders
                                       └── a later scan or "Got it" moves items back to Ingredients I have
+
+ barcode (camera: BarcodeDetector ponyfill / typed digits) ──► products.ts lookupProduct(code)
+        saved on this device? (pp:meal-planner:products) ──yes──► product
+        │ no
+        ▼
+   GET world.openfoodfacts.org/api/v2/product/<code>.json   (straight from the browser: free, no key, no server)
+        │ barcode.ts fromOpenFoodFacts → { code, name, brand, food: per-100 g nutrients | null }
+        ▼
+   saved on this device ──► Log it (entry keeps a nutrition snapshot) │ Add to Ingredients I have │ Add to shopping list
 ```
 
 ## Frontend
 
 - **Input**: comma/"and"/"with"-separated items. Quantity may be a number, fraction or word ("a", "half"), with optional unit (`g`, `oz`, `cup`, `tbsp`, `tsp`, `slice`, …). Grams/oz are used directly, tbsp = 15 g, tsp = 5 g, any other unit or none = that many default servings. Each piece is matched to the curated list by longest alias when that alias covers every word ("chicken breast", "sweet potato"). Otherwise it searches the USDA catalog ("lamb chop", "almond milk"). A live preview shows the match and grams; pieces that match neither are struck through and ignored.
+- **Barcodes** (`barcode-scanner.tsx`, one sheet used in three places): a Scan barcode button next to the meal input (icon on phones), and Scan a barcode on Ingredients I have and on Shopping list. The sheet opens the rear camera (`getUserMedia`, `facingMode: environment`) and checks a frame every 250 ms for EAN-13, EAN-8, UPC-A or UPC-E with the `barcode-detector` ponyfill (ZXing compiled to WebAssembly, so it works in iPhone Safari, which has no native `BarcodeDetector`; the `.wasm` loads from jsDelivr on first use). The first readable code stops the camera and is looked up. A number field below the camera takes typed digits (spaces and dashes ignored) for when the camera is unavailable or the code is damaged. Closing the sheet stops the camera.
+  - **Lookup** (`products.ts`): the product is read from this device first (`pp:meal-planner:products`, the last 300 scanned products), so a repeat scan is instant, works offline and makes no request. Otherwise the browser calls Open Food Facts directly (it allows any origin). No API key, no server route, no cost per scan to the site.
+  - **Normalizing** (`barcode.ts`, pure): name is `product_name` (or the English or generic name), brand is the first of `brands`. Nutrients come from the `_100g` fields; kcal falls back to kJ ÷ 4.184; vitamins and minerals arrive in grams and are converted to mg or µg. `serving_quantity` (grams or ml) becomes one serving; without it, amounts are plain grams. No kcal means `food: null`: the product can go on lists but can't be logged.
+  - **Log**: amount in servings (default 1) or grams (default 100), with live kcal and macros, then Log it. The log entry stores the product's nutrition snapshot (see Storage), so it never needs the network again.
+  - **Ingredients I have / Shopping list**: shows the product, then Add (disabled with "Already in Ingredients I have" / "Already on the list" if its name is there). Pantry items use the product name without brand, so "Medium Cheddar Cheese" still covers recipes that use cheddar. Adding to Ingredients I have also takes it off the shopping list.
 - **Food data**: 48 curated foods in `foods.ts` give common foods short aliases and serve as the scan's ID list. Anything else comes from `catalog.json`: 8,104 foods trimmed from USDA FoodData Central Foundation Foods (October 2026, 407 foods) and SR Legacy (April 2018). Branded products are not included. Each row keeps a short name, the full description (used for search), one household portion, and the nutrients this app tracks. Foundation wins when the same description is in both sets. `build-catalog.py` re-downloads the archives and rewrites the file; the raw archives are not committed. Citation: U.S. Department of Agriculture, Agricultural Research Service. FoodData Central. fdc.nal.usda.gov.
 - **Dish database** (`recipes.json`, built by `build-recipes.py`): the USDA Food and Nutrient Database for Dietary Studies (FNDDS 2021–2023) lists the foods Americans report eating, each with its ingredient recipe in grams and full nutrients. The script keeps about 1,900 of them (mixed dishes, sandwiches, burritos, soups, salads, egg dishes, cereals, yogurts, fruit, nuts and other snacks) and drops baby foods, candy, school and fast-food items, vague "not specified" entries, organ meats, near-duplicate variants ("made with oil / butter / margarine" keeps one), and anything under a minimum calorie size or density for its slot. Each dish keeps its slots (from its WWEIA food category), diet (vegan / vegetarian / any, from its ingredients), a household portion close to a normal serving, per-100 g nutrients, and its ingredients as grocery names with their weight share. Nested FNDDS ingredients are expanded. USDA ingredient descriptions become plain grocery names ("Cheese, cheddar" → cheddar cheese, six oil types → oil); about 380 groceries in all. Kitchen basics (oil, salt, spices, butter, sugar, flour, cornstarch, baking powder, vinegar) are assumed on hand: they show as "Plus …" under a card and never go on the shopping list. When a dish lists several cuts or types of one thing as alternatives (chicken breast, thigh, drumstick), they merge into a family ("chicken") that any member satisfies. Names are shortened ("Chicken or turkey" → "Chicken"). Public domain. Citation: U.S. Department of Agriculture, Agricultural Research Service. FoodData Central. Food and Nutrient Database for Dietary Studies (FNDDS) 2021-2023, October 2024. fdc.nal.usda.gov.
 - **Grocery matching** (`grocery-match.ts`): an item in Ingredients I have counts for a grocery when its words (lowercase, singular, accents removed, a few synonyms like spaghetti → pasta, scallion → green onion) contain the grocery's name. When an item contains two known names, only the longer counts, so "Peanut butter" never counts as butter, while "Chicken thighs" counts as chicken thighs and the chicken family. An item that names no grocery but is contained in one counts too ("Cheddar" → cheddar cheese).
@@ -80,7 +94,7 @@ You type what you ate in plain text ("2 eggs, toast and a latte"). It works out 
   - **Share**: opens the phone's share sheet (`navigator.share`), or copies the link where there is none ("Copied"). The link keeps the portion (`g`) and servings (`s`); written steps ride along in the `#steps=` fragment (JSON, deflate-raw, base64url, ~500 characters), so whoever opens it sees the same method without an AI account. The fragment never reaches the server. Recipients need the site password, like every private prototype page.
 - **Ate this**: logs the dish as one entry at the planned grams, with the dish's own USDA nutrients. Dish names are also in the text search, so typing "pad thai" or "chili with meat" logs the dish.
 - **Supplements**: after food, any micronutrient projected under 70% of its DV gets a common OTC dose (toggle in Settings).
-- **Storage**: log entries `{ id, foodId, grams, at }` in `usePersistentState`, sanitized on load (unknown curated or catalog ids dropped). Catalog ids look like `fdc-172583`; dish ids look like `dish-58106230`. Only today's entries count; entries older than 7 days are pruned on the next log. Ingredients I have is `{ photos, items: [{ name, foodId | null, source: "scan" | "manual" }] }`, deduplicated by food ID (or grocery name when unmatched; marking an ingredient on hand adds a `manual` item named after the grocery), capped at 300; the old one-day `{ date, photos, found, have }` shape is converted on load. The shopping list is `[{ name, foodId | null, sent }]` under `shopping`, capped at 200, `reminders-ready` remembers the shortcut setup, and `suggest-from` is `"any"` or `"have"`. `plan-choices` is `{ date, shuffles, pins: { slot: dishId }, replaced: { slot: { skip: dishId[], like: Nutrients } } }` (ignored once the date passes), and `recipe-steps` is `{ dishId: { prepMinutes, cookMinutes, prep[], cook[], tips[] } }`, capped at 40. AI keys are never in page storage: the server keeps `[{ provider, key }]` (one per provider, in connect order) AES-GCM encrypted (key derived from `SITE_PASSWORD`) in an httpOnly, `SameSite=Strict` cookie scoped to `/api/meal-planner`, for 90 days. The PKCE verifier and state sit in `sessionStorage` only during the redirect to OpenRouter.
+- **Storage**: log entries `{ id, foodId, grams, at, food? }` in `usePersistentState`, sanitized on load (unknown curated or catalog ids dropped). Catalog ids look like `fdc-172583`; dish ids look like `dish-58106230`; barcode products look like `off-3017624010701` and carry `food` (name, serving, unit, per-100 g nutrients), kept only when it validates and its id matches. Scanned products are `[{ code, name, brand, food | null }]` under `products`, read and written at lookup time (not React state) so the three scanners never overwrite each other. Only today's entries count; entries older than 7 days are pruned on the next log. Ingredients I have is `{ photos, items: [{ name, foodId | null, source: "scan" | "manual" }] }`, deduplicated by food ID (or grocery name when unmatched; marking an ingredient on hand adds a `manual` item named after the grocery), capped at 300; the old one-day `{ date, photos, found, have }` shape is converted on load. The shopping list is `[{ name, foodId | null, sent }]` under `shopping`, capped at 200, `reminders-ready` remembers the shortcut setup, and `suggest-from` is `"any"` or `"have"`. `plan-choices` is `{ date, shuffles, pins: { slot: dishId }, replaced: { slot: { skip: dishId[], like: Nutrients } } }` (ignored once the date passes), and `recipe-steps` is `{ dishId: { prepMinutes, cookMinutes, prep[], cook[], tips[] } }`, capped at 40. AI keys are never in page storage: the server keeps `[{ provider, key }]` (one per provider, in connect order) AES-GCM encrypted (key derived from `SITE_PASSWORD`) in an httpOnly, `SameSite=Strict` cookie scoped to `/api/meal-planner`, for 90 days. The PKCE verifier and state sit in `sessionStorage` only during the redirect to OpenRouter.
 - **Responsive**: one centered column (`max-w-2xl`) at every width; settings live in the Settings tab rather than a side panel or bottom sheet. Icon-only buttons with 44px targets on mobile.
 - **Motion**: preview, log rows, suggestion cards and supplements open/close with `collapse`.
 
@@ -137,6 +151,8 @@ Parsing and planning are deterministic. Only the kitchen-photo scan and the reci
 - shadcn/ui: `Input`, `Button`, `Badge`, `Progress`, `Spinner`, `Tabs`, `ToggleGroup`
 - Apple Shortcuts URL scheme (`shortcuts://run-shortcut`) and the Clipboard API for sending to Reminders
 - `@anthropic-ai/sdk` (server only): scans and key checks with a user's Anthropic key
+- `barcode-detector` (ponyfill of the Barcode Detection API, ZXing WebAssembly via `zxing-wasm`): camera barcode reading in every browser
+- [Open Food Facts](https://world.openfoodfacts.org) API v2 (client `fetch`, open data under ODbL, credited under Today): barcode products
 - Plain `fetch` (server only): OpenRouter OAuth PKCE, `/key` and `/chat/completions`; OpenAI and xAI Responses API; Gemini `generateContent`
 - `motion`, `lucide-react`
 
@@ -148,6 +164,7 @@ MealPlannerPage (page.tsx)
     └── Tabs
         ├── Today
         │   ├── MealInput
+        │   │   └── BarcodeScanner → BarcodeCamera, BarcodeLogForm
         │   ├── DailySummary
         │   ├── Suggestions
         │   │   ├── ToggleGroup (Any ingredients / Only what I have)
@@ -158,8 +175,10 @@ MealPlannerPage (page.tsx)
         │   ├── MicronutrientList
         │   └── FoodLog
         ├── Ingredients I have: PantryList
-        │   └── KitchenScan
+        │   ├── KitchenScan
+        │   └── BarcodeScanner → BarcodeCamera, ProductSummary
         ├── Shopping list: ShoppingList
+        │   ├── BarcodeScanner → BarcodeCamera, ProductSummary
         │   └── RemindersSetup
         └── Settings: SettingsPanel
             ├── ControlPanel (goals and schedule)
@@ -178,6 +197,7 @@ RecipePage (recipe/[id]/page.tsx, server)
 
 - Unrecognized text is shown struck through and never logged; Log is disabled until something matches.
 - Stored log entries with bad shapes or unknown food IDs are dropped on load.
+- Barcodes: no camera or permission denied shows "Camera unavailable. Type the number under the barcode instead." A code Open Food Facts doesn't have shows "<code> isn't in Open Food Facts yet." with Scan again; a network failure or non-OK status shows "Couldn't reach Open Food Facts" with Try again. A product without nutrition facts can be added to lists but not logged. Unreadable camera frames are skipped.
 - Connect errors (a key the provider rejects, cancelled or forged OpenRouter callback with a mismatched `state`) show in red under the panel.
 - Photo scan errors (no account, free limit used up with no paid account, rejected key, no credits, model failure, bad photos) show the server's message in red under the scan button; the plan keeps working without photos.
 - In `build-recipes.py`, a USDA ingredient with no grocery mapping falls back to the first part of its description ("Kale, raw" → kale), so nothing is dropped. Check new names after a rebuild.
@@ -197,6 +217,11 @@ meal-planner/
 ├── daily-summary.tsx      calories, pace, macros
 ├── micronutrient-list.tsx vitamins & minerals
 ├── food-log.tsx           today's entries
+├── barcode-scanner.tsx    Scan button + sheet: camera, typed number, result; ProductSummary
+├── barcode-camera.tsx     rear camera stream + ZXing detection loop
+├── barcode-log-form.tsx   servings / grams for a scanned product, Log it
+├── barcode.ts             Open Food Facts URL, normalize product, sanitize stored foods (pure)
+├── products.ts            on-device product store + lookupProduct
 ├── suggestions.tsx        plan + supplements
 ├── suggestion-card.tsx    one planned meal, shopping markers
 ├── swipe-stack.tsx        endless swipe-away stack per meal slot

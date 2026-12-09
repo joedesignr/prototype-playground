@@ -5,6 +5,7 @@ import { useControls } from "@/components/control-panel";
 import { Settings } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { usePersistentState } from "@/hooks/use-persistent-state";
+import { getFood } from "./catalog";
 import { DailySummary } from "./daily-summary";
 import { CONTROLS, SLUG } from "./data";
 import { FoodLog } from "./food-log";
@@ -99,7 +100,13 @@ export function MealPlanner() {
     const at = new Date().toISOString();
     setLog((current) => [
       ...current.filter((e) => Date.now() - new Date(e.at).getTime() < 7 * 86_400_000),
-      ...items.map((i) => ({ id: crypto.randomUUID(), foodId: i.food.id, grams: i.grams, at })),
+      ...items.map((i) => ({
+        id: crypto.randomUUID(),
+        foodId: i.food.id,
+        grams: i.grams,
+        at,
+        ...(getFood(i.food.id) ? {} : { food: i.food }),
+      })),
     ]);
   }
 
@@ -173,13 +180,22 @@ export function MealPlanner() {
             <FoodLog entries={entries} onRemove={(id) => setLog((c) => c.filter((e) => e.id !== id))} />
           </section>
           <p className="text-xs text-muted-foreground">
-            Nutrients: USDA FoodData Central, Foundation Foods (October 2026) and SR Legacy.
+            Nutrients: USDA FoodData Central, Foundation Foods (October 2026) and SR Legacy. Barcodes:{" "}
+            <a href="https://world.openfoodfacts.org" target="_blank" rel="noreferrer" className="underline underline-offset-2">
+              Open Food Facts
+            </a>{" "}
+            (ODbL).
           </p>
         </TabsContent>
         <TabsContent value="pantry" className="text-base">
           <PantryList
             pantry={pantry}
             onScanned={scanned}
+            onAdd={(item) => {
+              clearPins();
+              setPantry((current) => addItem(current, item));
+              setShopping((list) => removeShopping(list, itemKey(item)));
+            }}
             onRemove={(key) => {
               clearPins();
               setPantry((current) => removeItem(current, key));

@@ -7,6 +7,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { collapse } from "@/lib/motion";
+import { BarcodeLogForm } from "./barcode-log-form";
+import { BarcodeScanner } from "./barcode-scanner";
 import { EXAMPLES } from "./data";
 import { parseMeal } from "./parse";
 import type { ParsedItem } from "./types";
@@ -35,6 +37,17 @@ export function MealInput({ onAdd }: MealInputProps) {
           aria-label="Meal"
           className="h-11 sm:h-9"
         />
+        <BarcodeScanner title="Log by barcode" label="Scan barcode" className="h-11 min-w-11 sm:h-9">
+          {(product, close) => (
+            <BarcodeLogForm
+              product={product}
+              onLog={(food, grams) => {
+                onAdd([{ food, grams, text: product.name }]);
+                close();
+              }}
+            />
+          )}
+        </BarcodeScanner>
         <Button type="submit" disabled={parsed.items.length === 0} className="h-11 sm:h-9" aria-label="Log meal">
           <Plus />
           <span className="hidden sm:inline">Log</span>
