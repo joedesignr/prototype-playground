@@ -38,6 +38,18 @@ const MINOR_SHARE = 0.12;
 const MINOR_TOTAL = 0.2;
 const MAX_LEFT_OUT = 2;
 
+/** Snacks need at least this many groceries (not counting basics), so a slab of cheese isn't a snack. */
+const MIN_SNACK_GROCERIES = 2;
+/** Single foods that are still a normal snack. */
+const SINGLE_SNACKS = new Set(["Banana, raw"]);
+
+/**
+ * "Any ingredients" with things on hand: among the PANTRY_POOL best fits for the goals, dishes with
+ * at least PANTRY_FAVOR of their groceries on hand come first. If none qualify, the most covered come first.
+ */
+const PANTRY_POOL = 80;
+const PANTRY_FAVOR = 0.2;
+
 /** Meal slots still ahead today, dropping small ones when little budget is left. */
 export function remainingSlots(hour: number, sleep: number, kcalLeft: number): Slot[] {
   if (hour >= sleep) return [];
@@ -66,6 +78,18 @@ export function cookable(dish: Dish, onHand: (grocery: string) => boolean): stri
   if (missing.some((i) => i.share > MINOR_SHARE)) return null;
   if (missing.reduce((sum, i) => sum + i.share, 0) > MINOR_TOTAL) return null;
   return missing.map((i) => i.name);
+}
+
+const groceries = (dish: Dish) => dish.ingredients.filter((i) => !i.basic);
+
+export function snackable(dish: Dish): boolean {
+  return SINGLE_SNACKS.has(dish.name) || groceries(dish).length >= MIN_SNACK_GROCERIES;
+}
+
+/** Share of a dish's groceries (by count, basics excluded) that are on hand. */
+export function coverage(dish: Dish, onHand: (grocery: string) => boolean): number {
+  const needed = groceries(dish);
+  return needed.length === 0 ? 0 : needed.filter((i) => onHand(i.name)).length / needed.length;
 }
 
 /** Stable pseudo-random number in [0, 1) for a string. */
@@ -154,6 +178,8 @@ export type PlanOptions = {
   replaced?: Record<string, Replacement>;
   /** When set, only dishes that can be made from groceries this accepts. */
   onHand?: (grocery: string) => boolean;
+  /** "Any ingredients": favor dishes whose groceries this accepts (see PANTRY_FAVOR). */
+  favor?: (grocery: string) => boolean;
   /** Changes which near-equal dishes win: the date, plus a counter for Shuffle. */
   seed?: string;
 };
@@ -164,7 +190,7 @@ export function planDay(
   hour: number,
   sleep: number,
   diet: Diet,
-  { pins = {}, replaced = {}, onHand, seed = "" }: PlanOptions = {},
+  { pins = {}, replaced = {}, onHand, favor, seed = "" }: PlanOptions = {},
 ): PlannedMeal[] {
   let remaining = add(targets, consumed, -1);
   const slots = remainingSlots(hour, sleep, remaining.kcal);
@@ -181,6 +207,7 @@ export function planDay(
     const skip = new Set(replacement?.skip);
     const ranked = DISHES_BY_KIND[slot.kind].flatMap((dish) => {
       if (DIET_RANK[dish.diet] > DIET_RANK[diet] || used.has(dish.id) || skip.has(dish.id)) return [];
+      if (slot.kind === "snack" && !snackable(dish)) return [];
       const without = onHand ? cookable(dish, onHand) : [];
       if (without === null) return [];
       const extra =
@@ -190,9 +217,18 @@ export function planDay(
         const s = score(dish, grams, remaining, fraction) + extra;
         if (s < best.score) best = { grams, score: s };
       }
-      return [{ dish, without, ...best }];
+      return [{ dish, without, ...best, rank: 0 }];
     });
     ranked.sort((a, b) => a.score - b.score);
+    if (favor) {
+      // rank: 0 favored, then 1 − coverage (most covered first), and 2 outside the best fits.
+      ranked.forEach((r, i) => {
+        const share = coverage(r.dish, favor);
+        r.rank = i >= PANTRY_POOL ? 2 : share >= PANTRY_FAVOR ? 0 : 1 - share;
+      });
+      ranked.sort((a, b) => a.rank - b.rank || a.score - b.score);
+    }
+    const top = ranked[0];
 
     const pinned = ranked.findIndex((r) => r.dish.id === pins[slot.label]);
     if (pinned >= 0) {
@@ -201,8 +237,10 @@ export function planDay(
       const last = DISH_BY_ID.get(replacement.skip[replacement.skip.length - 1]);
       let chosen = ranked[0];
       let closest = Infinity;
-      for (const r of ranked.slice(0, REPLACE_POOL)) {
-        if (last && !distinct(last, r.dish)) continue;
+      const candidates = ranked.slice(0, REPLACE_POOL).filter((r) => !last || distinct(last, r.dish));
+      // A swipe keeps to favored dishes while any are left.
+      const favored = candidates.filter((r) => r.rank === 0);
+      for (const r of top.rank === 0 && favored.length > 0 ? favored : candidates) {
         for (const grams of portions(r.dish, slot.kind)) {
           const d = unlike(r.dish, grams, replacement.like);
           if (d < closest) {
@@ -217,7 +255,8 @@ export function planDay(
     } else if (ranked.length > 1) {
       const pool: typeof ranked = [];
       for (const r of ranked) {
-        if (r.score > ranked[0].score + VARIETY_TOLERANCE || pool.length === VARIETY_POOL) break;
+        if (pool.length === VARIETY_POOL) break;
+        if (r.rank !== top.rank || r.score > top.score + VARIETY_TOLERANCE) continue;
         if (pool.every((p) => distinct(p.dish, r.dish))) pool.push(r);
       }
       const chosen = pool[Math.floor(hash(`${seed}:${slot.label}`) * pool.length)];
