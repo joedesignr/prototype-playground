@@ -8,6 +8,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { collapse } from "@/lib/motion";
 import { KitchenScan } from "./kitchen-scan";
 import { SuggestionCard, type Stock } from "./suggestion-card";
+import { SwipeStack } from "./swipe-stack";
 import type { Nutrients, Pantry, PlannedMeal, ScanItem, SuggestFrom, Supplement, Targets } from "./types";
 
 type SuggestionsProps = {
@@ -16,7 +17,6 @@ type SuggestionsProps = {
   projected: Nutrients;
   targets: Targets;
   onLog: (meal: PlannedMeal) => void;
-  onSwap: (slotLabel: string, mealId: string) => void;
   onReplace: (meal: PlannedMeal) => void;
   from: SuggestFrom;
   onFromChange: (from: SuggestFrom) => void;
@@ -36,7 +36,6 @@ export function Suggestions({
   projected,
   targets,
   onLog,
-  onSwap,
   onReplace,
   from,
   onFromChange,
@@ -98,6 +97,9 @@ export function Suggestions({
           </motion.div>
         )}
       </AnimatePresence>
+      {plan.length > 0 && (
+        <p className="text-xs text-muted-foreground">Swipe a card either way for another option with similar nutrition.</p>
+      )}
       {plan.length === 0 && (
         <p className="rounded-xl border border-border bg-card p-4 text-sm text-muted-foreground">
           {from === "have" && slotsLeft > 0
@@ -119,17 +121,17 @@ export function Suggestions({
       <AnimatePresence initial={false}>
         {plan.map((meal) => (
           <motion.div key={meal.slot.label} {...collapse}>
-            <SuggestionCard
-              meal={meal}
-              stock={
-                stock
-                  ? { ...stock, onToggleHave: (grocery) => stock.onToggleHave(meal.slot.label, meal.dish.id, grocery) }
-                  : undefined
-              }
-              onLog={() => onLog(meal)}
-              onSwap={(id) => onSwap(meal.slot.label, id)}
-              onReplace={() => onReplace(meal)}
-            />
+            <SwipeStack cardKey={meal.dish.id} label={meal.slot.label} onDiscard={() => onReplace(meal)}>
+              <SuggestionCard
+                meal={meal}
+                stock={
+                  stock
+                    ? { ...stock, onToggleHave: (grocery) => stock.onToggleHave(meal.slot.label, meal.dish.id, grocery) }
+                    : undefined
+                }
+                onLog={() => onLog(meal)}
+              />
+            </SwipeStack>
           </motion.div>
         ))}
       </AnimatePresence>

@@ -95,15 +95,6 @@ function distinct(a: Dish, b: Dish): boolean {
   return !sameMain && firstWord(a) !== firstWord(b);
 }
 
-function pickAlternatives(pick: Dish, rest: Dish[], count: number): Dish[] {
-  const chosen: Dish[] = [];
-  for (const dish of rest) {
-    if (chosen.length === count) break;
-    if ([pick, ...chosen].every((other) => distinct(other, dish))) chosen.push(dish);
-  }
-  return chosen;
-}
-
 /** Per-gram nutrients of each dish, read once so scoring ~2,000 dishes allocates nothing. */
 const PER_GRAM = new Map<string, { kcal: number; protein: number; carbs: number; fat: number; micros: number[] }>();
 function perGram(dish: Dish) {
@@ -250,11 +241,6 @@ export function planDay(
       basics: pick.dish.ingredients.filter((i) => i.basic).map((i) => i.name),
       without: pick.without,
       nutrients,
-      alternatives: pickAlternatives(
-        pick.dish,
-        ranked.slice(1, 200).map((r) => r.dish),
-        2,
-      ),
     });
   });
 
