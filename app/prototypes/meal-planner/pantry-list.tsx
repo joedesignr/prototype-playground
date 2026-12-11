@@ -4,6 +4,7 @@ import { X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { Button } from "@/components/ui/button";
 import { collapse } from "@/lib/motion";
+import { BarcodeScanner, ProductSummary } from "./barcode-scanner";
 import { claims } from "./grocery-match";
 import { KitchenScan } from "./kitchen-scan";
 import { itemKey } from "./pantry";
@@ -12,11 +13,12 @@ import type { Pantry, ScanItem } from "./types";
 type PantryListProps = {
   pantry: Pantry;
   onScanned: (photos: number, items: ScanItem[]) => void;
+  onAdd: (item: ScanItem) => void;
   onRemove: (key: string) => void;
   onClear: () => void;
 };
 
-export function PantryList({ pantry, onScanned, onRemove, onClear }: PantryListProps) {
+export function PantryList({ pantry, onScanned, onAdd, onRemove, onClear }: PantryListProps) {
   const items = [...pantry.items].sort((a, b) => a.name.localeCompare(b.name));
 
   return (
@@ -30,6 +32,27 @@ export function PantryList({ pantry, onScanned, onRemove, onClear }: PantryListP
         )}
       </div>
       <KitchenScan count={items.length} photos={pantry.photos} onScanned={onScanned} />
+      <BarcodeScanner title="Add by barcode" label="Scan a barcode" alwaysLabeled className="h-11 w-fit sm:h-8">
+        {(product, close) => {
+          const item = { name: product.name, foodId: null };
+          const have = pantry.items.some((existing) => itemKey(existing) === itemKey(item));
+          return (
+            <>
+              <ProductSummary product={product} />
+              <Button
+                className="h-11 sm:h-9 sm:w-fit"
+                disabled={have}
+                onClick={() => {
+                  onAdd(item);
+                  close();
+                }}
+              >
+                {have ? "Already in Ingredients I have" : "Add to Ingredients I have"}
+              </Button>
+            </>
+          );
+        }}
+      </BarcodeScanner>
       <div className="rounded-xl border border-border bg-card px-3 py-1">
         {items.length === 0 && (
           <p className="px-1 py-3 text-sm text-muted-foreground">

@@ -1,3 +1,4 @@
+import { sanitizeFood } from "./barcode";
 import { getFood } from "./catalog";
 import { MICRO_TARGETS } from "./data";
 import { NUTRIENT_KEYS, type Food, type LogEntry, type Nutrients, type Targets } from "./types";
@@ -22,9 +23,14 @@ export function sumItems(items: { food: Food; grams: number }[]): Nutrients {
   return items.reduce((acc, i) => add(acc, foodNutrients(i.food, i.grams)), zero());
 }
 
+/** Bundled foods resolve by ID; scanned products carry their own nutrition. */
+export function entryFood(entry: LogEntry): Food | undefined {
+  return getFood(entry.foodId) ?? entry.food;
+}
+
 export function sumLog(entries: LogEntry[]): Nutrients {
   return entries.reduce((acc, e) => {
-    const food = getFood(e.foodId);
+    const food = entryFood(e);
     return food ? add(acc, foodNutrients(food, e.grams)) : acc;
   }, zero());
 }
@@ -62,19 +68,19 @@ export function localDateKey(date: Date): string {
 
 export function sanitizeLog(stored: unknown): LogEntry[] | undefined {
   if (!Array.isArray(stored)) return undefined;
-  return stored.filter(
-    (e): e is LogEntry =>
-      typeof e === "object" &&
-      e !== null &&
-      typeof e.id === "string" &&
-      typeof e.at === "string" &&
-      typeof e.grams === "number" &&
-      e.grams > 0 &&
-      getFood(e.foodId) !== undefined,
-  );
+  return stored.flatMap((e): LogEntry[] => {
+    if (typeof e !== "object" || e === null) return [];
+    const { id, at, grams, foodId } = e as Record<string, unknown>;
+    if (typeof id !== "string" || typeof at !== "string" || typeof foodId !== "string") return [];
+    if (typeof grams !== "number" || !(grams > 0)) return [];
+    if (getFood(foodId)) return [{ id, at, grams, foodId }];
+    const food = sanitizeFood((e as Record<string, unknown>).food);
+    return food && food.id === foodId ? [{ id, at, grams, foodId, food }] : [];
+  });
 }
 
 export function formatPortion(food: Food, grams: number): string {
+  if (food.unit === "g") return `${Math.round(grams)} g`;
   const roundedGrams = Math.round(grams / 5) * 5;
   const servings = grams / food.serving;
   const rounded = Math.round(servings * 4) / 4;

@@ -4,8 +4,7 @@ import { X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { Button } from "@/components/ui/button";
 import { collapse } from "@/lib/motion";
-import { getFood } from "./catalog";
-import { foodNutrients, formatPortion } from "./nutrition";
+import { entryFood, foodNutrients, formatPortion } from "./nutrition";
 import type { LogEntry } from "./types";
 
 type FoodLogProps = { entries: LogEntry[]; onRemove: (id: string) => void };
@@ -16,7 +15,7 @@ export function FoodLog({ entries, onRemove }: FoodLogProps) {
       {entries.length === 0 && <p className="px-1 py-3 text-sm text-muted-foreground">Nothing logged yet today.</p>}
       <AnimatePresence initial={false}>
         {entries.map((entry) => {
-          const food = getFood(entry.foodId);
+          const food = entryFood(entry);
           if (!food) return null;
           return (
             <motion.div key={entry.id} {...collapse}>

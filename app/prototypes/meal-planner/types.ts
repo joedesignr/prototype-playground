@@ -38,7 +38,12 @@ export type LogEntry = {
   grams: number;
   /** ISO timestamp the entry was logged. */
   at: string;
+  /** Nutrition snapshot for foods outside the bundled database (scanned barcodes). */
+  food?: Food;
 };
+
+/** A packaged product found by barcode. `food` is null when it has no nutrition facts. */
+export type Product = { code: string; name: string; brand: string; food: Food | null };
 
 export type ParsedItem = { food: Food; grams: number; text: string };
 export type ParseResult = { items: ParsedItem[]; unknown: string[] };

@@ -5,6 +5,7 @@ import { Check, Copy, ListPlus, Send, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { Button } from "@/components/ui/button";
 import { collapse } from "@/lib/motion";
+import { BarcodeScanner, ProductSummary } from "./barcode-scanner";
 import { itemKey } from "./pantry";
 import { RemindersSetup } from "./reminders-setup";
 import { listText, shortcutUrl } from "./shopping";
@@ -78,10 +79,31 @@ export function ShoppingList({
           </motion.div>
         )}
       </AnimatePresence>
+      <BarcodeScanner title="Add by barcode" label="Scan a barcode" alwaysLabeled className="h-11 w-fit sm:h-8">
+        {(product, close) => {
+          const item = { name: product.name, foodId: null };
+          const listed = list.some((existing) => itemKey(existing) === itemKey(item));
+          return (
+            <>
+              <ProductSummary product={product} />
+              <Button
+                className="h-11 sm:h-9 sm:w-fit"
+                disabled={listed}
+                onClick={() => {
+                  onAdd([item]);
+                  close();
+                }}
+              >
+                {listed ? "Already on the list" : "Add to shopping list"}
+              </Button>
+            </>
+          );
+        }}
+      </BarcodeScanner>
       <div className="rounded-xl border border-border bg-card px-3 py-1">
         {list.length === 0 && (
           <p className="px-1 py-3 text-sm text-muted-foreground">
-            Nothing to buy. Tap the cart next to a meal ingredient you don&apos;t have.
+            Nothing to buy. Tap the cart next to a meal ingredient you don&apos;t have, or scan a barcode.
           </p>
         )}
         <AnimatePresence initial={false}>
