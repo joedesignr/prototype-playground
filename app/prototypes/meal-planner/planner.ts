@@ -111,8 +111,16 @@ function mainGroceries(dish: Dish): string[] {
 
 const firstWord = (dish: Dish) => dish.name.toLowerCase().split(/[\s,]+/)[0];
 
-/** Near copies share their two main groceries or their first word ("Yogurt, soy" / "Yogurt, Greek"). */
-function distinct(a: Dish, b: Dish): boolean {
+/** In snack slots every sandwich counts as one option (PB, PB&J, almond butter, Nutella…). */
+const SANDWICH = /sandwich|peanut butter and jelly/i;
+const isSandwich = (dish: Dish) => SANDWICH.test(dish.name);
+
+/**
+ * Near copies share their two main groceries or their first word ("Yogurt, soy" / "Yogurt, Greek").
+ * With `snack`, any two sandwiches are near copies too.
+ */
+function distinct(a: Dish, b: Dish, snack = false): boolean {
+  if (snack && isSandwich(a) && isSandwich(b)) return false;
   const am = mainGroceries(a);
   const bm = mainGroceries(b);
   const sameMain = am.length > 0 && am.length === bm.length && am.every((g) => bm.includes(g));
@@ -205,13 +213,19 @@ export function planDay(
 
     const replacement = replaced[slot.label];
     const skip = new Set(replacement?.skip);
+    const snack = slot.kind === "snack";
+    // Swiping away one sandwich snack skips them all in that slot for the day.
+    const skipSandwiches = snack && [...skip].some((id) => {
+      const dish = DISH_BY_ID.get(id);
+      return dish !== undefined && isSandwich(dish);
+    });
     const ranked = DISHES_BY_KIND[slot.kind].flatMap((dish) => {
       if (DIET_RANK[dish.diet] > DIET_RANK[diet] || used.has(dish.id) || skip.has(dish.id)) return [];
-      if (slot.kind === "snack" && !snackable(dish)) return [];
+      if (snack && (!snackable(dish) || (skipSandwiches && isSandwich(dish)))) return [];
       const without = onHand ? cookable(dish, onHand) : [];
       if (without === null) return [];
       const extra =
-        without.length * DROPPED_PENALTY + (plan.some((p) => !distinct(p.dish, dish)) ? REPEAT_PENALTY : 0);
+        without.length * DROPPED_PENALTY + (plan.some((p) => !distinct(p.dish, dish, snack)) ? REPEAT_PENALTY : 0);
       let best = { grams: dish.food.serving, score: Infinity };
       for (const grams of portions(dish, slot.kind)) {
         const s = score(dish, grams, remaining, fraction) + extra;
@@ -237,7 +251,7 @@ export function planDay(
       const last = DISH_BY_ID.get(replacement.skip[replacement.skip.length - 1]);
       let chosen = ranked[0];
       let closest = Infinity;
-      const candidates = ranked.slice(0, REPLACE_POOL).filter((r) => !last || distinct(last, r.dish));
+      const candidates = ranked.slice(0, REPLACE_POOL).filter((r) => !last || distinct(last, r.dish, snack));
       // A swipe keeps to favored dishes while any are left.
       const favored = candidates.filter((r) => r.rank === 0);
       for (const r of top.rank === 0 && favored.length > 0 ? favored : candidates) {
@@ -257,7 +271,7 @@ export function planDay(
       for (const r of ranked) {
         if (pool.length === VARIETY_POOL) break;
         if (r.rank !== top.rank || r.score > top.score + VARIETY_TOLERANCE) continue;
-        if (pool.every((p) => distinct(p.dish, r.dish))) pool.push(r);
+        if (pool.every((p) => distinct(p.dish, r.dish, snack))) pool.push(r);
       }
       const chosen = pool[Math.floor(hash(`${seed}:${slot.label}`) * pool.length)];
       ranked.splice(ranked.indexOf(chosen), 1);
