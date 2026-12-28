@@ -1,0 +1,9 @@
+{
+  "title": "Pitch Pulse",
+  "description": "Live health, GPS, and weakness tracker for horizontal half-pitch 8v8 Sunday league soccer with Web Bluetooth HR, GPX/TCX import, and wearable blueprints.",
+  "tags": ["soccer", "health", "telemetry", "wearables"],
+  "createdAt": "2026-12-27",
+  "updatedAt": "2026-12-28T03:15:00.000Z",
+  "hidden": false,
+  "public": false
+}
